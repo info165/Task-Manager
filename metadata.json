@@ -1,0 +1,6 @@
+{
+  "name": "Funscholar Task Manager",
+  "description": "Internal enterprise task management Android application for departments, managers, and employees with Firebase Firestore, Auth, and WhatsApp integration settings.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

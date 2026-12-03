@@ -1,0 +1,33 @@
+{
+  "name": "funscholar-whatsapp-backend",
+  "version": "1.0.0",
+  "description": "Secure Cloud Run backend for Funscholar Task Manager Meta WhatsApp Business Cloud API integration",
+  "private": true,
+  "type": "commonjs",
+  "main": "dist/server.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/server.js",
+    "dev": "tsx watch src/server.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test --test-concurrency=1 dist/tests/*.test.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@google-cloud/speech": "^8.2.1",
+    "@google/genai": "^3.7.0",
+    "express": "^4.21.2",
+    "firebase-admin": "^13.2.0",
+    "multer": "^2.5.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/multer": "^2.3.0",
+    "@types/node": "^22.13.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}

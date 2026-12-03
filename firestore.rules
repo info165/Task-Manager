@@ -1,0 +1,739 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() &&
+             'email_verified' in request.auth.token &&
+             request.auth.token.email_verified == true &&
+             'email' in request.auth.token &&
+             request.auth.token.email == 'info@funscholar.com';
+    }
+
+    function hasUserDoc() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        isBootstrappedAdmin() ||
+        (hasUserDoc() && getUserData().role == 'ADMIN' && getUserData().active == true)
+      );
+    }
+
+    function isManager() {
+      return isSignedIn() &&
+             hasUserDoc() &&
+             getUserData().role == 'MANAGER' &&
+             getUserData().active == true;
+    }
+
+    function isValidStringList(listVal, maxLen) {
+      return listVal is list &&
+             listVal.size() <= maxLen &&
+             (listVal.size() == 0 || listVal[0] is string);
+    }
+
+    function isValidRole(role) {
+      return role in ['ADMIN', 'MANAGER', 'EMPLOYEE'];
+    }
+
+    function isValidPriority(priority) {
+      return priority in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
+    }
+
+    function isValidTaskStatus(status) {
+      return status in [
+        'ASSIGNED',
+        'ACCEPTED',
+        'DECLINED',
+        'IN_PROGRESS',
+        'BLOCKED',
+        'COMPLETION_SUBMITTED',
+        'COMPLETED',
+        'APPROVED',
+        'REJECTED',
+        'CANCELLED'
+      ];
+    }
+
+    function isValidAvailability(status) {
+      return status in ['AVAILABLE', 'BUSY', 'ON_LEAVE', 'OFFLINE'];
+    }
+
+    function isValidLanguage(lang) {
+      return lang in ['en-IN', 'hi-IN', 'bn-IN'];
+    }
+
+    function isValidE164OrEmpty(phone) {
+      return phone is string &&
+             phone.size() <= 25 &&
+             (phone == '' || phone.matches('^\\+[1-9][0-9]{6,14}$'));
+    }
+
+    // --- VALIDATION HELPERS ---
+
+    function isValidUser(data) {
+      return data.keys().hasAll([
+               'userId', 'name', 'email', 'mobileNumber', 'whatsappNumber',
+               'department', 'role', 'reportingManagerId', 'reportingManagerName',
+               'managerUids', 'teamIds', 'active', 'notificationsEnabled',
+               'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'employeeCode', 'name', 'email', 'mobileNumber', 'whatsappNumber',
+               'departmentId', 'department', 'designation', 'skills',
+               'role', 'reportingManagerId', 'reportingManagerName',
+               'managerUids', 'teamIds', 'active',
+               'availabilityStatus', 'currentOpenTaskCount', 'preferredLanguage', 'whatsappNotificationConsent',
+               'notificationsEnabled', 'fcmToken', 'whatsappBsuid', 'lastWhatsappInboundAt',
+               'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             (!('employeeCode' in data) || (data.employeeCode is string && data.employeeCode.size() <= 60)) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.email is string && data.email.size() <= 150 &&
+             data.mobileNumber is string && data.mobileNumber.size() <= 25 &&
+             isValidE164OrEmpty(data.whatsappNumber) &&
+             (!('departmentId' in data) || (data.departmentId is string && data.departmentId.size() <= 128)) &&
+             data.department is string && data.department.size() <= 80 &&
+             (!('designation' in data) || (data.designation is string && data.designation.size() <= 80)) &&
+             (!('skills' in data) || isValidStringList(data.skills, 30)) &&
+             isValidRole(data.role) &&
+             data.reportingManagerId is string && data.reportingManagerId.size() <= 128 &&
+             data.reportingManagerName is string && data.reportingManagerName.size() <= 100 &&
+             isValidStringList(data.managerUids, 20) &&
+             isValidStringList(data.teamIds, 20) &&
+             data.active is bool &&
+             (!('availabilityStatus' in data) || isValidAvailability(data.availabilityStatus)) &&
+             (!('currentOpenTaskCount' in data) || (data.currentOpenTaskCount is int && data.currentOpenTaskCount >= 0)) &&
+             (!('preferredLanguage' in data) || isValidLanguage(data.preferredLanguage)) &&
+             (!('whatsappNotificationConsent' in data) || data.whatsappNotificationConsent is bool) &&
+             data.notificationsEnabled is bool &&
+             (!('fcmToken' in data) || data.fcmToken == null || (data.fcmToken is string && data.fcmToken.size() <= 500)) &&
+             (!('whatsappBsuid' in data) || data.whatsappBsuid == null || (data.whatsappBsuid is string && data.whatsappBsuid.size() <= 128)) &&
+             (!('lastWhatsappInboundAt' in data) || data.lastWhatsappInboundAt == null || data.lastWhatsappInboundAt is timestamp) &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidEmployee(data) {
+      return data.keys().hasAll([
+               'employeeId', 'userId', 'fullName', 'whatsappNumber',
+               'department', 'active', 'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'employeeId', 'userId', 'fullName', 'email', 'mobileNumber', 'whatsappNumber',
+               'departmentId', 'department', 'designation', 'skills',
+               'reportingManagerId', 'reportingManagerName', 'managerUids',
+               'active', 'availabilityStatus', 'currentOpenTaskCount',
+               'preferredLanguage', 'whatsappNotificationConsent',
+               'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             data.employeeId is string && data.employeeId.size() >= 1 && data.employeeId.size() <= 128 &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100 &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 150)) &&
+             (!('mobileNumber' in data) || (data.mobileNumber is string && data.mobileNumber.size() <= 25)) &&
+             isValidE164OrEmpty(data.whatsappNumber) &&
+             (!('departmentId' in data) || (data.departmentId is string && data.departmentId.size() <= 128)) &&
+             data.department is string && data.department.size() >= 1 && data.department.size() <= 80 &&
+             (!('designation' in data) || (data.designation is string && data.designation.size() <= 80)) &&
+             (!('skills' in data) || isValidStringList(data.skills, 30)) &&
+             (!('reportingManagerId' in data) || (data.reportingManagerId is string && data.reportingManagerId.size() <= 128)) &&
+             (!('reportingManagerName' in data) || (data.reportingManagerName is string && data.reportingManagerName.size() <= 100)) &&
+             (!('managerUids' in data) || isValidStringList(data.managerUids, 20)) &&
+             data.active is bool &&
+             (!('availabilityStatus' in data) || isValidAvailability(data.availabilityStatus)) &&
+             (!('currentOpenTaskCount' in data) || (data.currentOpenTaskCount is int && data.currentOpenTaskCount >= 0)) &&
+             (!('preferredLanguage' in data) || isValidLanguage(data.preferredLanguage)) &&
+             (!('whatsappNotificationConsent' in data) || data.whatsappNotificationConsent is bool) &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDepartment(data) {
+      return data.keys().hasAll(['departmentId', 'name', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['departmentId', 'name', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
+             data.departmentId is string && data.departmentId.size() >= 1 && data.departmentId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.active is bool &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidRoutingRule(data) {
+      return data.keys().hasAll(['ruleId', 'name', 'department', 'autoAssignEnabled', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'ruleId', 'name', 'department', 'requiredDesignation', 'requiredSkills',
+               'preferredEmployeeIds', 'priority', 'autoAssignEnabled', 'maxOpenTasksThreshold',
+               'preferSameDepartment', 'preferAvailableOnly', 'active',
+               'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             data.ruleId is string && data.ruleId.size() >= 1 && data.ruleId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.department is string && data.department.size() <= 80 &&
+             (!('requiredDesignation' in data) || (data.requiredDesignation is string && data.requiredDesignation.size() <= 80)) &&
+             (!('requiredSkills' in data) || isValidStringList(data.requiredSkills, 20)) &&
+             (!('preferredEmployeeIds' in data) || isValidStringList(data.preferredEmployeeIds, 30)) &&
+             (!('priority' in data) || (data.priority is int && data.priority >= 0 && data.priority <= 1000)) &&
+             data.autoAssignEnabled is bool &&
+             (!('maxOpenTasksThreshold' in data) || (data.maxOpenTasksThreshold is int && data.maxOpenTasksThreshold >= 1 && data.maxOpenTasksThreshold <= 100)) &&
+             (!('preferSameDepartment' in data) || data.preferSameDepartment is bool) &&
+             (!('preferAvailableOnly' in data) || data.preferAvailableOnly is bool) &&
+             data.active is bool &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidTeam(data) {
+      return data.keys().hasAll([
+               'name', 'department', 'leaderId', 'leaderName', 'memberIds',
+               'memberNames', 'viewerUids', 'active', 'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'name', 'department', 'leaderId', 'leaderName', 'memberIds',
+               'memberNames', 'viewerUids', 'active', 'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.department is string && data.department.size() >= 1 && data.department.size() <= 80 &&
+             data.leaderId is string && data.leaderId.size() >= 1 && data.leaderId.size() <= 128 &&
+             data.leaderName is string && data.leaderName.size() <= 100 &&
+             isValidStringList(data.memberIds, 50) &&
+             isValidStringList(data.memberNames, 50) &&
+             isValidStringList(data.viewerUids, 60) &&
+             data.active is bool &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll([
+               'taskCode', 'title', 'description', 'additionalInstructions',
+               'createdBy', 'createdByName', 'assignedEmployeeIds', 'assignedEmployeeNames',
+               'teamId', 'teamName', 'department', 'priority', 'status', 'deadlineAt',
+               'completionRemarks', 'attachmentLinks', 'evidenceLinks',
+               'managerUids', 'viewerUids', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'taskCode', 'title', 'description', 'additionalInstructions',
+               'requiredDesignation', 'requiredSkills', 'location',
+               'completionEvidenceRequired', 'createdViaVoice', 'voiceDraftId', 'transcript',
+               'createdBy', 'createdByName', 'assignedEmployeeIds', 'assignedEmployeeNames',
+               'teamId', 'teamName', 'department', 'priority', 'status', 'deadlineAt',
+               'completedAt', 'completionRemarks', 'attachmentLinks', 'evidenceLinks',
+               'managerUids', 'viewerUids', 'createdAt', 'updatedAt'
+             ]) &&
+             data.taskCode is string && data.taskCode.size() >= 3 && data.taskCode.size() <= 40 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 150 &&
+             data.description is string && data.description.size() <= 4000 &&
+             data.additionalInstructions is string && data.additionalInstructions.size() <= 2000 &&
+             (!('requiredDesignation' in data) || (data.requiredDesignation is string && data.requiredDesignation.size() <= 80)) &&
+             (!('requiredSkills' in data) || isValidStringList(data.requiredSkills, 20)) &&
+             (!('location' in data) || (data.location is string && data.location.size() <= 150)) &&
+             (!('completionEvidenceRequired' in data) || data.completionEvidenceRequired is bool) &&
+             (!('createdViaVoice' in data) || data.createdViaVoice is bool) &&
+             (!('voiceDraftId' in data) || (data.voiceDraftId is string && data.voiceDraftId.size() <= 128)) &&
+             (!('transcript' in data) || (data.transcript is string && data.transcript.size() <= 4000)) &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             data.createdByName is string && data.createdByName.size() <= 100 &&
+             isValidStringList(data.assignedEmployeeIds, 50) &&
+             isValidStringList(data.assignedEmployeeNames, 50) &&
+             data.teamId is string && data.teamId.size() <= 128 &&
+             data.teamName is string && data.teamName.size() <= 80 &&
+             data.department is string && data.department.size() >= 1 && data.department.size() <= 80 &&
+             isValidPriority(data.priority) &&
+             isValidTaskStatus(data.status) &&
+             data.deadlineAt is timestamp &&
+             (!('completedAt' in data) || data.completedAt == null || data.completedAt is timestamp) &&
+             data.completionRemarks is string && data.completionRemarks.size() <= 2000 &&
+             isValidStringList(data.attachmentLinks, 20) &&
+             isValidStringList(data.evidenceLinks, 20) &&
+             isValidStringList(data.managerUids, 20) &&
+             isValidStringList(data.viewerUids, 80) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAssignment(data) {
+      return data.keys().hasAll([
+               'taskId', 'taskCode', 'taskTitle', 'department', 'priority',
+               'employeeId', 'employeeName', 'employeeWhatsapp', 'managerId',
+               'createdBy', 'status', 'employeeRemarks', 'reviewRemarks',
+               'evidenceLinks', 'viewerUids', 'deadlineAt', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'taskId', 'taskCode', 'taskTitle', 'department', 'priority',
+               'employeeId', 'employeeName', 'employeeWhatsapp', 'managerId',
+               'createdBy', 'status', 'employeeRemarks', 'reviewRemarks',
+               'completionTranscript', 'lastOutgoingMessageId',
+               'evidenceLinks', 'viewerUids', 'deadlineAt',
+               'acceptedAt', 'submittedAt', 'completedAt',
+               'lastReminderAt', 'reminderTypeLastSent', 'reminderCount',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.taskId is string && data.taskId.size() >= 1 && data.taskId.size() <= 128 &&
+             data.taskCode is string && data.taskCode.size() >= 3 && data.taskCode.size() <= 40 &&
+             data.taskTitle is string && data.taskTitle.size() >= 1 && data.taskTitle.size() <= 150 &&
+             data.department is string && data.department.size() >= 1 && data.department.size() <= 80 &&
+             isValidPriority(data.priority) &&
+             data.employeeId is string && data.employeeId.size() >= 1 && data.employeeId.size() <= 128 &&
+             data.employeeName is string && data.employeeName.size() <= 100 &&
+             isValidE164OrEmpty(data.employeeWhatsapp) &&
+             data.managerId is string && data.managerId.size() <= 128 &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             isValidTaskStatus(data.status) &&
+             data.employeeRemarks is string && data.employeeRemarks.size() <= 2000 &&
+             data.reviewRemarks is string && data.reviewRemarks.size() <= 2000 &&
+             (!('completionTranscript' in data) || (data.completionTranscript is string && data.completionTranscript.size() <= 4000)) &&
+             (!('lastOutgoingMessageId' in data) || (data.lastOutgoingMessageId is string && data.lastOutgoingMessageId.size() <= 150)) &&
+             isValidStringList(data.evidenceLinks, 20) &&
+             isValidStringList(data.viewerUids, 80) &&
+             data.deadlineAt is timestamp &&
+             (!('acceptedAt' in data) || data.acceptedAt == null || data.acceptedAt is timestamp) &&
+             (!('submittedAt' in data) || data.submittedAt == null || data.submittedAt is timestamp) &&
+             (!('completedAt' in data) || data.completedAt == null || data.completedAt is timestamp) &&
+             (!('lastReminderAt' in data) || data.lastReminderAt == null || data.lastReminderAt is timestamp) &&
+             (!('reminderTypeLastSent' in data) || data.reminderTypeLastSent == null || (data.reminderTypeLastSent is string && data.reminderTypeLastSent.size() <= 40)) &&
+             (!('reminderCount' in data) || (data.reminderCount is int && data.reminderCount >= 0)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidTaskEvent(data) {
+      return data.keys().hasAll([
+               'taskId', 'taskCode', 'assignmentId', 'actorId', 'actorName',
+               'actorRole', 'eventType', 'message', 'viewerUids', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'taskId', 'taskCode', 'assignmentId', 'actorId', 'actorName',
+               'actorRole', 'eventType', 'message', 'viewerUids', 'createdAt'
+             ]) &&
+             data.taskId is string && data.taskId.size() >= 1 && data.taskId.size() <= 128 &&
+             data.taskCode is string && data.taskCode.size() >= 3 && data.taskCode.size() <= 40 &&
+             data.assignmentId is string && data.assignmentId.size() <= 128 &&
+             data.actorId is string && data.actorId.size() >= 1 && data.actorId.size() <= 128 &&
+             data.actorName is string && data.actorName.size() <= 100 &&
+             isValidRole(data.actorRole) &&
+             data.eventType is string && data.eventType.size() >= 1 && data.eventType.size() <= 60 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 1000 &&
+             isValidStringList(data.viewerUids, 80) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidWhatsappMessage(data) {
+      return data.keys().hasAll([
+               'taskId', 'taskCode', 'recipientUserId', 'recipientName',
+               'recipientPhoneE164', 'direction', 'templateName', 'messageBody',
+               'deliveryStatus', 'mode', 'errorMessage', 'createdBy', 'viewerUids', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'taskId', 'taskCode', 'assignmentId', 'recipientUserId', 'recipientName',
+               'recipientPhoneE164', 'direction', 'templateName', 'messageBody',
+               'deliveryStatus', 'mode', 'externalMessageId', 'bsuid',
+               'withinCustomerWindow', 'statusUpdatedAt', 'aiIntent', 'transcription',
+               'errorMessage', 'createdBy', 'viewerUids', 'createdAt'
+             ]) &&
+             data.taskId is string && data.taskId.size() <= 128 &&
+             data.taskCode is string && data.taskCode.size() <= 40 &&
+             (!('assignmentId' in data) || (data.assignmentId is string && data.assignmentId.size() <= 128)) &&
+             data.recipientUserId is string && data.recipientUserId.size() <= 128 &&
+             data.recipientName is string && data.recipientName.size() <= 100 &&
+             isValidE164OrEmpty(data.recipientPhoneE164) &&
+             data.direction in ['OUTBOUND', 'INBOUND'] &&
+             data.templateName is string && data.templateName.size() <= 80 &&
+             data.messageBody is string && data.messageBody.size() <= 2000 &&
+             data.deliveryStatus is string && data.deliveryStatus.size() <= 60 &&
+             data.mode is string && data.mode.size() <= 40 &&
+             (!('externalMessageId' in data) || data.externalMessageId == null || (data.externalMessageId is string && data.externalMessageId.size() <= 150)) &&
+             (!('bsuid' in data) || data.bsuid == null || (data.bsuid is string && data.bsuid.size() <= 128)) &&
+             (!('withinCustomerWindow' in data) || data.withinCustomerWindow == null || data.withinCustomerWindow is bool) &&
+             (!('statusUpdatedAt' in data) || data.statusUpdatedAt == null || data.statusUpdatedAt is timestamp) &&
+             (!('aiIntent' in data) || (data.aiIntent is string && data.aiIntent.size() <= 60)) &&
+             (!('transcription' in data) || (data.transcription is string && data.transcription.size() <= 2000)) &&
+             data.errorMessage is string && data.errorMessage.size() <= 500 &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             isValidStringList(data.viewerUids, 80) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidSystemSetting(data) {
+      return data.keys().hasAll(['settingType', 'updatedBy', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'settingType', 'mode', 'connectionStatus', 'businessPhoneNumber',
+               'backendServiceUrl', 'webhookEndpoint', 'lastWebhookReceivedAt',
+               'lastHealthCheckAt', 'healthCheckSummary',
+               'templateTaskAssignedStatus', 'templateReminderStatus',
+               'templateOverdueTaskStatus', 'templateCompletionStatus',
+               'autoSendOnTaskAssign', 'departments', 'year', 'lastSequence',
+               'updatedBy', 'updatedAt'
+             ]) &&
+             data.settingType is string && data.settingType.size() >= 1 && data.settingType.size() <= 60 &&
+             (!('mode' in data) || (data.mode is string && data.mode.size() <= 40)) &&
+             (!('connectionStatus' in data) || (data.connectionStatus is string && data.connectionStatus.size() <= 60)) &&
+             (!('businessPhoneNumber' in data) || isValidE164OrEmpty(data.businessPhoneNumber)) &&
+             (!('backendServiceUrl' in data) || (data.backendServiceUrl is string && data.backendServiceUrl.size() <= 300)) &&
+             (!('webhookEndpoint' in data) || (data.webhookEndpoint is string && data.webhookEndpoint.size() <= 300)) &&
+             (!('lastWebhookReceivedAt' in data) || data.lastWebhookReceivedAt == null || data.lastWebhookReceivedAt is timestamp) &&
+             (!('lastHealthCheckAt' in data) || data.lastHealthCheckAt == null || data.lastHealthCheckAt is timestamp) &&
+             (!('healthCheckSummary' in data) || (data.healthCheckSummary is string && data.healthCheckSummary.size() <= 300)) &&
+             (!('templateTaskAssignedStatus' in data) || (data.templateTaskAssignedStatus is string && data.templateTaskAssignedStatus.size() <= 60)) &&
+             (!('templateReminderStatus' in data) || (data.templateReminderStatus is string && data.templateReminderStatus.size() <= 60)) &&
+             (!('templateOverdueTaskStatus' in data) || (data.templateOverdueTaskStatus is string && data.templateOverdueTaskStatus.size() <= 60)) &&
+             (!('templateCompletionStatus' in data) || (data.templateCompletionStatus is string && data.templateCompletionStatus.size() <= 60)) &&
+             (!('autoSendOnTaskAssign' in data) || data.autoSendOnTaskAssign is bool) &&
+             (!('departments' in data) || isValidStringList(data.departments, 40)) &&
+             (!('year' in data) || data.year is int) &&
+             (!('lastSequence' in data) || (data.lastSequence is int && data.lastSequence >= 0)) &&
+             data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidIntegrationSetting(data) {
+      return data.keys().hasAll(['settingType', 'updatedBy', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'settingType', 'autoAssignMode', 'requireManagerVerificationForCompletion',
+               'autoSendOnTaskAssign', 'backendServiceUrl', 'webhookEndpoint',
+               'firebaseStatus', 'whatsappMode', 'whatsappStatus', 'webhookStatus',
+               'lastWebhookReceivedAt', 'asrStatus', 'geminiStatus',
+               'lastSuccessfulMessageAt', 'failedMessageCount', 'healthSummary',
+               'updatedBy', 'updatedAt'
+             ]) &&
+             data.settingType is string && data.settingType.size() >= 1 && data.settingType.size() <= 60 &&
+             (!('autoAssignMode' in data) || data.autoAssignMode is bool) &&
+             (!('requireManagerVerificationForCompletion' in data) || data.requireManagerVerificationForCompletion is bool) &&
+             (!('autoSendOnTaskAssign' in data) || data.autoSendOnTaskAssign is bool) &&
+             (!('backendServiceUrl' in data) || (data.backendServiceUrl is string && data.backendServiceUrl.size() <= 300)) &&
+             (!('webhookEndpoint' in data) || (data.webhookEndpoint is string && data.webhookEndpoint.size() <= 300)) &&
+             (!('firebaseStatus' in data) || (data.firebaseStatus is string && data.firebaseStatus.size() <= 60)) &&
+             (!('whatsappMode' in data) || (data.whatsappMode is string && data.whatsappMode.size() <= 40)) &&
+             (!('whatsappStatus' in data) || (data.whatsappStatus is string && data.whatsappStatus.size() <= 60)) &&
+             (!('webhookStatus' in data) || (data.webhookStatus is string && data.webhookStatus.size() <= 60)) &&
+             (!('lastWebhookReceivedAt' in data) || data.lastWebhookReceivedAt == null || data.lastWebhookReceivedAt is timestamp) &&
+             (!('asrStatus' in data) || (data.asrStatus is string && data.asrStatus.size() <= 60)) &&
+             (!('geminiStatus' in data) || (data.geminiStatus is string && data.geminiStatus.size() <= 60)) &&
+             (!('lastSuccessfulMessageAt' in data) || data.lastSuccessfulMessageAt == null || data.lastSuccessfulMessageAt is timestamp) &&
+             (!('failedMessageCount' in data) || (data.failedMessageCount is int && data.failedMessageCount >= 0)) &&
+             (!('healthSummary' in data) || (data.healthSummary is string && data.healthSummary.size() <= 400)) &&
+             data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // --- COLLECTION RULES ---
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (
+        request.auth.uid == userId ||
+        isAdmin() ||
+        (isManager() && (existing().reportingManagerId == request.auth.uid || request.auth.uid in existing().managerUids))
+      );
+
+      allow list: if isSignedIn() && (
+        isBootstrappedAdmin() ||
+        existing().userId == request.auth.uid ||
+        existing().reportingManagerId == request.auth.uid ||
+        request.auth.uid in existing().managerUids
+      );
+
+      allow create: if isSignedIn() && isValidId(userId) && isValidUser(incoming()) && (
+        (isAdmin() && incoming().createdBy == request.auth.uid) ||
+        (request.auth.uid == userId &&
+         incoming().userId == request.auth.uid &&
+         incoming().createdBy == request.auth.uid &&
+         incoming().active == true &&
+         ((isBootstrappedAdmin() && incoming().role == 'ADMIN') || incoming().role == 'EMPLOYEE'))
+      );
+
+      allow update: if isSignedIn() && isValidId(userId) && isValidUser(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() ||
+          (request.auth.uid == userId &&
+           incoming().userId == existing().userId &&
+           incoming().role == existing().role &&
+           incoming().active == existing().active &&
+           incoming().department == existing().department &&
+           incoming().reportingManagerId == existing().reportingManagerId &&
+           incoming().managerUids == existing().managerUids &&
+           incoming().teamIds == existing().teamIds &&
+           incoming().diff(existing()).affectedKeys().hasOnly([
+             'name', 'mobileNumber', 'whatsappNumber', 'availabilityStatus',
+             'preferredLanguage', 'whatsappNotificationConsent',
+             'notificationsEnabled', 'fcmToken', 'updatedAt'
+           ]))
+        );
+
+      allow delete: if isSignedIn() && isValidId(userId) && isAdmin();
+    }
+
+    match /employees/{employeeId} {
+      allow get: if isSignedIn() && isValidId(employeeId) && (
+        isAdmin() ||
+        existing().userId == request.auth.uid ||
+        (isManager() && (existing().reportingManagerId == request.auth.uid || request.auth.uid in existing().managerUids))
+      );
+
+      allow list: if isSignedIn() && (
+        isBootstrappedAdmin() ||
+        existing().userId == request.auth.uid ||
+        existing().reportingManagerId == request.auth.uid ||
+        request.auth.uid in existing().managerUids
+      );
+
+      allow create: if isSignedIn() && isValidId(employeeId) && isValidEmployee(incoming()) &&
+        incoming().createdBy == request.auth.uid && isAdmin();
+
+      allow update: if isSignedIn() && isValidId(employeeId) && isValidEmployee(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() ||
+          (existing().userId == request.auth.uid &&
+           incoming().diff(existing()).affectedKeys().hasOnly([
+             'mobileNumber', 'whatsappNumber', 'availabilityStatus',
+             'preferredLanguage', 'whatsappNotificationConsent', 'updatedAt'
+           ]))
+        );
+
+      allow delete: if isSignedIn() && isValidId(employeeId) && isAdmin();
+    }
+
+    match /departments/{deptId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isSignedIn() && isValidId(deptId) && isValidDepartment(incoming()) && isAdmin();
+      allow delete: if isSignedIn() && isValidId(deptId) && isAdmin();
+    }
+
+    match /routingRules/{ruleId} {
+      allow get: if isSignedIn() && isValidId(ruleId) && (isAdmin() || isManager());
+      allow list: if isSignedIn() && (isBootstrappedAdmin() || existing().createdBy == request.auth.uid || existing().active == true);
+      allow create: if isSignedIn() && isValidId(ruleId) && isValidRoutingRule(incoming()) &&
+        incoming().createdBy == request.auth.uid && isAdmin();
+      allow update: if isSignedIn() && isValidId(ruleId) && isValidRoutingRule(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt && isAdmin();
+      allow delete: if isSignedIn() && isValidId(ruleId) && isAdmin();
+    }
+
+    match /teams/{teamId} {
+      allow get: if isSignedIn() && isValidId(teamId) && (
+        isAdmin() ||
+        request.auth.uid in existing().viewerUids
+      );
+
+      allow list: if isSignedIn() && (
+        isBootstrappedAdmin() ||
+        request.auth.uid in existing().viewerUids
+      );
+
+      allow create: if isSignedIn() && isValidId(teamId) && isValidTeam(incoming()) &&
+        incoming().createdBy == request.auth.uid && (
+          isAdmin() ||
+          (isManager() && incoming().leaderId == request.auth.uid)
+        );
+
+      allow update: if isSignedIn() && isValidId(teamId) && isValidTeam(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() ||
+          (isManager() && existing().leaderId == request.auth.uid)
+        );
+
+      allow delete: if isSignedIn() && isValidId(teamId) && isAdmin();
+    }
+
+    match /tasks/{taskId} {
+      allow get: if isSignedIn() && isValidId(taskId) && (
+        isAdmin() ||
+        request.auth.uid in existing().viewerUids
+      );
+
+      allow list: if isSignedIn() && (
+        isBootstrappedAdmin() ||
+        request.auth.uid in existing().viewerUids
+      );
+
+      allow create: if isSignedIn() && isValidId(taskId) && isValidTask(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        (isAdmin() || isManager());
+
+      allow update: if isSignedIn() && isValidId(taskId) && isValidTask(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().taskCode == existing().taskCode && (
+          isAdmin() ||
+          (isManager() && (request.auth.uid in existing().managerUids || existing().createdBy == request.auth.uid)) ||
+          (request.auth.uid in existing().assignedEmployeeIds &&
+           existing().status != 'APPROVED' &&
+           existing().status != 'CANCELLED' &&
+           incoming().priority == existing().priority &&
+           incoming().deadlineAt == existing().deadlineAt &&
+           incoming().assignedEmployeeIds == existing().assignedEmployeeIds &&
+           incoming().status in ['ACCEPTED', 'DECLINED', 'IN_PROGRESS', 'BLOCKED', 'COMPLETION_SUBMITTED', 'COMPLETED'] &&
+           incoming().diff(existing()).affectedKeys().hasOnly([
+             'status', 'completionRemarks', 'attachmentLinks', 'evidenceLinks', 'updatedAt'
+           ]))
+        );
+
+      allow delete: if isSignedIn() && isValidId(taskId) && isAdmin();
+    }
+
+    match /taskAssignments/{assignmentId} {
+      allow get: if isSignedIn() && isValidId(assignmentId) && (
+        isAdmin() ||
+        request.auth.uid == existing().employeeId ||
+        request.auth.uid in existing().viewerUids
+      );
+
+      allow list: if isSignedIn() && (
+        isBootstrappedAdmin() ||
+        request.auth.uid == existing().employeeId ||
+        request.auth.uid in existing().viewerUids
+      );
+
+      allow create: if isSignedIn() && isValidId(assignmentId) && isValidAssignment(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        (isAdmin() || isManager());
+
+      allow update: if isSignedIn() && isValidId(assignmentId) && isValidAssignment(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().taskId == existing().taskId &&
+        incoming().taskCode == existing().taskCode && (
+          isAdmin() ||
+          (isManager() &&
+           request.auth.uid != existing().employeeId &&
+           (request.auth.uid == existing().managerId ||
+            request.auth.uid == existing().createdBy ||
+            request.auth.uid in existing().viewerUids)) ||
+          (request.auth.uid == existing().employeeId &&
+           existing().status != 'APPROVED' &&
+           existing().status != 'CANCELLED' &&
+           incoming().employeeId == existing().employeeId &&
+           incoming().priority == existing().priority &&
+           incoming().deadlineAt == existing().deadlineAt &&
+           incoming().status in ['ACCEPTED', 'DECLINED', 'IN_PROGRESS', 'BLOCKED', 'COMPLETION_SUBMITTED', 'COMPLETED'] &&
+           incoming().diff(existing()).affectedKeys().hasOnly([
+             'status', 'employeeRemarks', 'evidenceLinks', 'acceptedAt', 'submittedAt', 'updatedAt'
+           ]))
+        );
+
+      allow delete: if isSignedIn() && isValidId(assignmentId) && isAdmin();
+    }
+
+    match /taskEvents/{eventId} {
+      allow get: if isSignedIn() && isValidId(eventId) && (
+        isAdmin() ||
+        request.auth.uid in existing().viewerUids
+      );
+
+      allow list: if isSignedIn() && (
+        isBootstrappedAdmin() ||
+        request.auth.uid in existing().viewerUids
+      );
+
+      allow create: if isSignedIn() && isValidId(eventId) && isValidTaskEvent(incoming()) &&
+        incoming().actorId == request.auth.uid;
+
+      allow update, delete: if false;
+    }
+
+    match /whatsappMessages/{messageId} {
+      allow get: if isSignedIn() && isValidId(messageId) && (
+        isAdmin() ||
+        request.auth.uid in existing().viewerUids
+      );
+
+      allow list: if isSignedIn() && (
+        isBootstrappedAdmin() ||
+        request.auth.uid in existing().viewerUids
+      );
+
+      allow create: if isSignedIn() && isValidId(messageId) && isValidWhatsappMessage(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        (isAdmin() || isManager());
+
+      allow update, delete: if isSignedIn() && isValidId(messageId) && isAdmin();
+    }
+
+    match /voiceTaskDrafts/{draftId} {
+      allow get: if isSignedIn() && isValidId(draftId) && (
+        isAdmin() ||
+        existing().createdBy == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isBootstrappedAdmin() ||
+        existing().createdBy == request.auth.uid
+      );
+      allow write: if false;
+    }
+
+    match /integrationSettings/{settingId} {
+      allow get: if isSignedIn() && isValidId(settingId) && (isAdmin() || isManager());
+      allow list: if isSignedIn() && isBootstrappedAdmin();
+      allow create, update: if isSignedIn() && isValidId(settingId) && isValidIntegrationSetting(incoming()) && isAdmin();
+      allow delete: if false;
+    }
+
+    match /systemSettings/{settingId} {
+      allow get: if isSignedIn() && isValidId(settingId);
+
+      allow list: if isSignedIn() && isBootstrappedAdmin();
+
+      allow create, update: if isSignedIn() && isValidId(settingId) && isValidSystemSetting(incoming()) && (
+        isAdmin() ||
+        (isManager() && settingId == 'taskCounter' && incoming().settingType == 'TASK_COUNTER')
+      );
+
+      allow delete: if false;
+    }
+
+    // Private inbound WhatsApp webhook event log (transcripts, AI intents, wamid deduplication)
+    // Clients can never write; only Admin can read audit logs (non-admin employees cannot read others' private audio transcripts)
+    match /inboundWhatsAppEvents/{eventId} {
+      allow get: if isSignedIn() && isValidId(eventId) && isAdmin();
+      allow list: if isSignedIn() && isBootstrappedAdmin();
+      allow write: if false;
+    }
+
+    // Backend-only collections (Firebase Admin SDK bypasses rules; clients strictly denied)
+    match /whatsappWebhookEvents/{eventId} {
+      allow read, write: if false;
+    }
+
+    match /reminderRuns/{runId} {
+      allow read, write: if false;
+    }
+  }
+}

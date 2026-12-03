@@ -1,0 +1,252 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated user profile (Admin, Manager, Employee) with extended skills, designation, availability, and E.164 WhatsApp contact.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "employeeCode": { "type": "string" },
+        "name": { "type": "string" },
+        "email": { "type": "string" },
+        "mobileNumber": { "type": "string" },
+        "whatsappNumber": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "department": { "type": "string" },
+        "designation": { "type": "string" },
+        "skills": { "type": "array" },
+        "role": { "type": "string", "enum": ["ADMIN", "MANAGER", "EMPLOYEE"] },
+        "reportingManagerId": { "type": "string" },
+        "reportingManagerName": { "type": "string" },
+        "managerUids": { "type": "array" },
+        "teamIds": { "type": "array" },
+        "active": { "type": "boolean" },
+        "availabilityStatus": { "type": "string", "enum": ["AVAILABLE", "BUSY", "ON_LEAVE", "OFFLINE"] },
+        "currentOpenTaskCount": { "type": "integer" },
+        "preferredLanguage": { "type": "string", "enum": ["en-IN", "hi-IN", "bn-IN"] },
+        "whatsappNotificationConsent": { "type": "boolean" },
+        "notificationsEnabled": { "type": "boolean" },
+        "fcmToken": { "type": "string" },
+        "whatsappBsuid": { "type": "string" },
+        "lastWhatsappInboundAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "email", "mobileNumber", "whatsappNumber", "department", "role", "reportingManagerId", "reportingManagerName", "managerUids", "teamIds", "active", "notificationsEnabled", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Employee": {
+      "title": "Employee",
+      "description": "Directory and routing record for intelligent AI task assignment.",
+      "type": "object",
+      "properties": {
+        "employeeId": { "type": "string" },
+        "userId": { "type": "string" },
+        "fullName": { "type": "string" },
+        "email": { "type": "string" },
+        "mobileNumber": { "type": "string" },
+        "whatsappNumber": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "department": { "type": "string" },
+        "designation": { "type": "string" },
+        "skills": { "type": "array" },
+        "reportingManagerId": { "type": "string" },
+        "reportingManagerName": { "type": "string" },
+        "managerUids": { "type": "array" },
+        "active": { "type": "boolean" },
+        "availabilityStatus": { "type": "string", "enum": ["AVAILABLE", "BUSY", "ON_LEAVE", "OFFLINE"] },
+        "currentOpenTaskCount": { "type": "integer" },
+        "preferredLanguage": { "type": "string", "enum": ["en-IN", "hi-IN", "bn-IN"] },
+        "whatsappNotificationConsent": { "type": "boolean" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["employeeId", "userId", "fullName", "whatsappNumber", "department", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Department": {
+      "title": "Department",
+      "description": "Company department definition used across tasks and AI routing rules.",
+      "type": "object",
+      "properties": {
+        "departmentId": { "type": "string" },
+        "name": { "type": "string" },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["departmentId", "name", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "RoutingRule": {
+      "title": "RoutingRule",
+      "description": "Admin-configurable rule guiding automatic employee recommendation and assignment.",
+      "type": "object",
+      "properties": {
+        "ruleId": { "type": "string" },
+        "name": { "type": "string" },
+        "department": { "type": "string" },
+        "requiredDesignation": { "type": "string" },
+        "requiredSkills": { "type": "array" },
+        "preferredEmployeeIds": { "type": "array" },
+        "priority": { "type": "integer" },
+        "autoAssignEnabled": { "type": "boolean" },
+        "maxOpenTasksThreshold": { "type": "integer" },
+        "preferSameDepartment": { "type": "boolean" },
+        "preferAvailableOnly": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ruleId", "name", "department", "autoAssignEnabled", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Team": {
+      "title": "Team",
+      "description": "Organizational team belonging to a department with leader and member list.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "department": { "type": "string" },
+        "leaderId": { "type": "string" },
+        "leaderName": { "type": "string" },
+        "memberIds": { "type": "array" },
+        "memberNames": { "type": "array" },
+        "viewerUids": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "department", "leaderId", "leaderName", "memberIds", "memberNames", "viewerUids", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Task": {
+      "title": "Task",
+      "description": "Master task record with FS-YYYY-NNNNN code, routing metadata, voice transcript, and deadline.",
+      "type": "object",
+      "properties": {
+        "taskCode": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "additionalInstructions": { "type": "string" },
+        "requiredDesignation": { "type": "string" },
+        "requiredSkills": { "type": "array" },
+        "location": { "type": "string" },
+        "completionEvidenceRequired": { "type": "boolean" },
+        "createdViaVoice": { "type": "boolean" },
+        "voiceDraftId": { "type": "string" },
+        "transcript": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "assignedEmployeeIds": { "type": "array" },
+        "assignedEmployeeNames": { "type": "array" },
+        "teamId": { "type": "string" },
+        "teamName": { "type": "string" },
+        "department": { "type": "string" },
+        "priority": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+        "status": { "type": "string", "enum": ["ASSIGNED", "ACCEPTED", "DECLINED", "IN_PROGRESS", "BLOCKED", "COMPLETION_SUBMITTED", "COMPLETED", "APPROVED", "REJECTED", "CANCELLED"] },
+        "deadlineAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "completionRemarks": { "type": "string" },
+        "attachmentLinks": { "type": "array" },
+        "evidenceLinks": { "type": "array" },
+        "managerUids": { "type": "array" },
+        "viewerUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["taskCode", "title", "description", "additionalInstructions", "createdBy", "createdByName", "assignedEmployeeIds", "assignedEmployeeNames", "teamId", "teamName", "department", "priority", "status", "deadlineAt", "completionRemarks", "attachmentLinks", "evidenceLinks", "managerUids", "viewerUids", "createdAt", "updatedAt"]
+    },
+    "TaskAssignment": {
+      "title": "TaskAssignment",
+      "description": "Per-employee independent task assignment record.",
+      "type": "object",
+      "properties": {
+        "taskId": { "type": "string" },
+        "taskCode": { "type": "string" },
+        "taskTitle": { "type": "string" },
+        "department": { "type": "string" },
+        "priority": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+        "employeeId": { "type": "string" },
+        "employeeName": { "type": "string" },
+        "employeeWhatsapp": { "type": "string" },
+        "managerId": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "status": { "type": "string", "enum": ["ASSIGNED", "ACCEPTED", "DECLINED", "IN_PROGRESS", "BLOCKED", "COMPLETION_SUBMITTED", "COMPLETED", "APPROVED", "REJECTED", "CANCELLED"] },
+        "employeeRemarks": { "type": "string" },
+        "reviewRemarks": { "type": "string" },
+        "completionTranscript": { "type": "string" },
+        "lastOutgoingMessageId": { "type": "string" },
+        "evidenceLinks": { "type": "array" },
+        "viewerUids": { "type": "array" },
+        "deadlineAt": { "type": "string", "format": "date-time" },
+        "acceptedAt": { "type": "string", "format": "date-time" },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "lastReminderAt": { "type": "string", "format": "date-time" },
+        "reminderTypeLastSent": { "type": "string" },
+        "reminderCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["taskId", "taskCode", "taskTitle", "department", "priority", "employeeId", "employeeName", "employeeWhatsapp", "managerId", "createdBy", "status", "employeeRemarks", "reviewRemarks", "evidenceLinks", "viewerUids", "deadlineAt", "createdAt", "updatedAt"]
+    },
+    "TaskEvent": {
+      "title": "TaskEvent",
+      "description": "Immutable activity timeline event recording every task or assignment mutation.",
+      "type": "object"
+    },
+    "WhatsappMessage": {
+      "title": "WhatsappMessage",
+      "description": "WhatsApp message dispatch or webhook log entry.",
+      "type": "object"
+    },
+    "InboundWhatsAppEvent": {
+      "title": "InboundWhatsAppEvent",
+      "description": "Server-only private audit & idempotency record of inbound WhatsApp text, button, audio transcript, AI intent, and status transition.",
+      "type": "object"
+    },
+    "VoiceTaskDraft": {
+      "title": "VoiceTaskDraft",
+      "description": "Voice ASR transcript, Gemini structured extraction JSON, and routing recommendation awaiting admin confirmation.",
+      "type": "object"
+    },
+    "IntegrationSetting": {
+      "title": "IntegrationSetting",
+      "description": "Integration health, routing preferences, auto-assign, and completion verification settings.",
+      "type": "object"
+    },
+    "SystemSetting": {
+      "title": "SystemSetting",
+      "description": "Legacy compatible system settings including WhatsApp config, departments list, and FS sequence counter.",
+      "type": "object"
+    },
+    "WhatsappWebhookEvent": {
+      "title": "WhatsappWebhookEvent",
+      "description": "Server-only webhook idempotency store.",
+      "type": "object"
+    },
+    "ReminderRun": {
+      "title": "ReminderRun",
+      "description": "Server-only reminder scheduler run log.",
+      "type": "object"
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/User" }, "description": "Auth profiles and extended employee attributes." },
+    "/employees/{employeeId}": { "schema": { "$ref": "#/entities/Employee" }, "description": "Company employee directory for AI task routing." },
+    "/departments/{deptId}": { "schema": { "$ref": "#/entities/Department" }, "description": "Department master collection." },
+    "/teams/{teamId}": { "schema": { "$ref": "#/entities/Team" }, "description": "Department teams." },
+    "/routingRules/{ruleId}": { "schema": { "$ref": "#/entities/RoutingRule" }, "description": "Admin routing rules for intelligent employee selection." },
+    "/tasks/{taskId}": { "schema": { "$ref": "#/entities/Task" }, "description": "Master task database keyed by FS-YYYY-NNNNN." },
+    "/taskAssignments/{assignmentId}": { "schema": { "$ref": "#/entities/TaskAssignment" }, "description": "Per-employee task assignment records." },
+    "/taskEvents/{eventId}": { "schema": { "$ref": "#/entities/TaskEvent" }, "description": "Immutable activity timeline logs." },
+    "/whatsappMessages/{messageId}": { "schema": { "$ref": "#/entities/WhatsappMessage" }, "description": "WhatsApp message logs and delivery states." },
+    "/inboundWhatsAppEvents/{eventId}": { "schema": { "$ref": "#/entities/InboundWhatsAppEvent" }, "description": "Private inbound WhatsApp webhook audit & idempotency log." },
+    "/voiceTaskDrafts/{draftId}": { "schema": { "$ref": "#/entities/VoiceTaskDraft" }, "description": "ASR + Gemini voice task drafts before confirmation." },
+    "/integrationSettings/{settingId}": { "schema": { "$ref": "#/entities/IntegrationSetting" }, "description": "Global auto-assign, completion verification, and health dashboard state." },
+    "/systemSettings/{settingId}": { "schema": { "$ref": "#/entities/SystemSetting" }, "description": "WhatsApp config, departments array, and task counter." },
+    "/whatsappWebhookEvents/{eventId}": { "schema": { "$ref": "#/entities/WhatsappWebhookEvent" }, "description": "Backend-only webhook deduplication." },
+    "/reminderRuns/{runId}": { "schema": { "$ref": "#/entities/ReminderRun" }, "description": "Backend-only scheduler logs." }
+  }
+}

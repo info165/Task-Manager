@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">Funscholar Task Manager</string>
+    <string name="app_subtitle">Enterprise Task &amp; Operations Hub</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="whatsapp_mock_mode_badge">MOCK MODE — Backend Webhook Pending</string>
+    <string name="notification_channel_id">funscholar_tasks_channel</string>
+    <string name="notification_channel_name">Task Assignments &amp; Deadlines</string>
+    <string name="speak_assign_task">SPEAK &amp; ASSIGN TASK</string>
+    <string name="voice_confirm_title">Review AI Voice Task</string>
+    <string name="routing_rules_title">Assignment Routing Rules</string>
+    <string name="integration_health_title">Integration Health Dashboard</string>
+</resources>
