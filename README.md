@@ -78,7 +78,7 @@ Native Android enterprise task management application built with **Kotlin**, **J
 
 ## 2. Firebase Configuration
 
-- **GCP / Firebase Project ID:** `cm141125`
+- **GCP / Firebase Project ID:** `task-manager-516610`
 - **Named Firestore Database ID:** `ai-studio-android-funschol-f6c3f9ae-ba0b-45c2-8f33-04696daabb9f` (configured in `app/src/main/res/values/firebase_applet_config.xml` and backend env `FIRESTORE_DATABASE_ID`)
 - **Bootstrapped Admin Email:** `info@funscholar.com`
 
@@ -86,7 +86,7 @@ Native Android enterprise task management application built with **Kotlin**, **J
 1. **Authentication:** Enable **Google** sign-in provider in Firebase Authentication.
 2. **Cloud Firestore:** Create the named Firestore database and deploy `/firestore.rules`:
    ```bash
-   firebase deploy --only firestore:rules --project cm141125
+   firebase deploy --only firestore:rules --project task-manager-516610
    ```
 3. **Firebase Storage (Optional Evidence Uploads):** Enable Firebase Storage for `task_evidence/{taskId}/{assignmentId}/...`.
 4. **Firebase Cloud Messaging (Optional Push Alerts):** Enable Cloud Messaging API in GCP; `FunscholarMessagingService` stores device FCM tokens on `/users/{uid}.fcmToken`.
@@ -98,7 +98,7 @@ Native Android enterprise task management application built with **Kotlin**, **J
 Store all Meta WhatsApp, Gemini AI, and Scheduler secrets in **Google Cloud Secret Manager**—never in `.env.example`, client code, or Firestore documents.
 
 ```bash
-export PROJECT_ID="cm141125"
+export PROJECT_ID="task-manager-516610"
 
 gcloud services enable \
   secretmanager.googleapis.com \
@@ -152,7 +152,7 @@ printf '%s' "<GEMINI_API_KEY>"          | gcloud secrets versions add gemini-api
 
 ### Service Account & IAM
 ```bash
-export PROJECT_ID="cm141125"
+export PROJECT_ID="task-manager-516610"
 export REGION="asia-south1"
 export SA_NAME="funscholar-wa-backend"
 export SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
@@ -271,7 +271,7 @@ Verifies domain rules, E.164 normalization, `COMPLETED`/`DECLINED` status transi
 
 ## 8. Production Deployment & Verification Checklist
 
-1. Deploy Firestore rules (`firebase deploy --only firestore:rules --project cm141125`).
+1. Deploy Firestore rules (`firebase deploy --only firestore:rules --project task-manager-516610`).
 2. Provision all 7 Google Cloud Secret Manager secrets (including `gemini-api-key`) and enable `speech.googleapis.com` + `roles/speech.client`.
 3. Deploy `/backend` to Google Cloud Run and create the hourly Cloud Scheduler job (Section 4).
 4. Configure and verify the Meta WhatsApp Webhook + subscribe to `messages`.

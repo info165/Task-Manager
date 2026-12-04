@@ -42,7 +42,7 @@ class ExampleRobolectricTest {
   @Test
   fun `app configuration strings and zero embedded Meta secrets verified`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
-    assertEquals("Funscholar Task Manager", context.getString(R.string.app_name))
+    assertEquals("Task Manager", context.getString(R.string.app_name))
     assertEquals(
       "ai-studio-android-funschol-f6c3f9ae-ba0b-45c2-8f33-04696daabb9f",
       context.getString(R.string.firestore_database_id),
@@ -62,8 +62,10 @@ class ExampleRobolectricTest {
       }
     }
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithText("Funscholar Task Manager").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Track Every Assignment").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Task Manager").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Welcome back.").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Continue with Google").assertIsDisplayed()
+    composeTestRule.onNodeWithText("© Funscholar").assertIsDisplayed()
   }
 
   @Test

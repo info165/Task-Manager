@@ -60,6 +60,10 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.R
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.signOut
 import com.example.data.FunscholarRepository
@@ -116,6 +120,7 @@ fun AppContent() {
 
   var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
   var checkedAutoSignIn by remember { mutableStateOf(Firebase.auth.currentUser != null) }
+  var authErrorMessage by remember { mutableStateOf<String?>(null) }
 
   DisposableEffect(Unit) {
     val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -131,6 +136,7 @@ fun AppContent() {
         context = context,
         credentialManager = credentialManager,
         onAuthSuccess = {
+          authErrorMessage = null
           currentUser = Firebase.auth.currentUser
           checkedAutoSignIn = true
         },
@@ -146,11 +152,26 @@ fun AppContent() {
   if (user == null) {
     if (!checkedAutoSignIn) {
       Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-        CircularProgressIndicator()
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          CircularProgressIndicator()
+          Text(
+            text = "Task Manager",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+          )
+        }
       }
     } else {
       LoginScreen(
-        onAuthSuccess = { currentUser = Firebase.auth.currentUser },
+        onAuthSuccess = {
+          authErrorMessage = null
+          currentUser = Firebase.auth.currentUser
+        },
+        initialError = authErrorMessage,
+        onClearExternalError = { authErrorMessage = null },
       )
     }
   } else {
@@ -158,7 +179,16 @@ fun AppContent() {
     key(uid) {
       AuthenticatedWorkspace(
         currentUserId = uid,
+        onUnauthorized = { reason ->
+          authErrorMessage = reason
+          signOut(
+            credentialManager = credentialManager,
+            scope = scope,
+            onSignOutComplete = { currentUser = null },
+          )
+        },
         onSignOutRequested = {
+          authErrorMessage = null
           signOut(
             credentialManager = credentialManager,
             scope = scope,
@@ -174,6 +204,7 @@ fun AppContent() {
 @Composable
 private fun AuthenticatedWorkspace(
   currentUserId: String,
+  onUnauthorized: (String) -> Unit,
   onSignOutRequested: () -> Unit,
 ) {
   val context = LocalContext.current
@@ -190,7 +221,15 @@ private fun AuthenticatedWorkspace(
   )
 
   val profileState by viewModel.currentUserState.collectAsStateWithLifecycle()
+  val unauthorizedError by viewModel.unauthorizedError.collectAsStateWithLifecycle()
   val effectiveRole by viewModel.effectiveRole.collectAsStateWithLifecycle()
+
+  LaunchedEffect(unauthorizedError) {
+    val msg = unauthorizedError
+    if (msg != null) {
+      onUnauthorized(msg)
+    }
+  }
   val previewOverride by viewModel.previewRoleOverride.collectAsStateWithLifecycle()
   val usersState by viewModel.usersState.collectAsStateWithLifecycle()
   val teamsState by viewModel.teamsState.collectAsStateWithLifecycle()
@@ -205,6 +244,8 @@ private fun AuthenticatedWorkspace(
   val voiceDraft by viewModel.voiceDraft.collectAsStateWithLifecycle()
   val voiceProcessingError by viewModel.voiceProcessingError.collectAsStateWithLifecycle()
   val integrationHealth by viewModel.integrationHealth.collectAsStateWithLifecycle()
+  val lastTestDispatch by viewModel.lastTestDispatch.collectAsStateWithLifecycle()
+  val whatsappIntegrationError by viewModel.whatsappIntegrationError.collectAsStateWithLifecycle()
   val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
 
   val snackbarHostState = remember { SnackbarHostState() }
@@ -260,11 +301,11 @@ private fun AuthenticatedWorkspace(
     currentRoute != AppRoutes.ROUTE_ROUTING_RULES &&
     !currentRoute.startsWith("task_detail/")
 
-  if (profileState is UiState.Loading && profile == null) {
+  if (unauthorizedError != null || (profileState is UiState.Loading && profile == null)) {
     Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
       Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         CircularProgressIndicator()
-        Text("Loading Funscholar workspace...", style = MaterialTheme.typography.bodyMedium)
+        Text("Loading Task Manager...", style = MaterialTheme.typography.bodyMedium)
       }
     }
     return
@@ -272,7 +313,21 @@ private fun AuthenticatedWorkspace(
 
   if (profileState is UiState.Error && profile == null) {
     Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().padding(24.dp)) {
-      ErrorBannerCard((profileState as UiState.Error).message)
+      Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        ErrorBannerCard((profileState as UiState.Error).message)
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+          Button(onClick = { viewModel.retryProfileInitialization() }) {
+            Text("Retry")
+          }
+          OutlinedButton(onClick = onSignOutRequested) {
+            Text("Sign out")
+          }
+        }
+      }
     }
     return
   }
@@ -313,7 +368,7 @@ private fun AuthenticatedWorkspace(
             TopAppBar(
               title = {
                 Text(
-                  text = "Funscholar Task Manager",
+                  text = "Task Manager",
                   style = MaterialTheme.typography.titleLarge,
                 )
               },
@@ -517,6 +572,8 @@ private fun AuthenticatedWorkspace(
                 onSignOut = onSignOutRequested,
                 integrationSettings = integrationSettings,
                 integrationHealth = integrationHealth,
+                lastTestDispatch = lastTestDispatch,
+                integrationError = whatsappIntegrationError,
               )
             }
 

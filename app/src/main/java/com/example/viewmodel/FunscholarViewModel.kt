@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.FunscholarRepository
+import com.example.data.UnauthorizedAccountException
 import com.example.model.AvailabilityStatus
 import com.example.model.DateFormatUtils
 import com.example.model.IntegrationHealthReport
@@ -26,6 +27,7 @@ import com.example.model.VoiceTaskDraftResult
 import com.example.model.VoiceTaskExtraction
 import com.example.model.WhatsappConfig
 import com.example.model.WhatsappMessageLog
+import com.example.model.WhatsappTestDispatchResult
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -113,6 +115,8 @@ class FunscholarViewModel(
   val previewRoleOverride: StateFlow<UserRole?> = _previewRoleOverride.asStateFlow()
 
   private val _profileEnsureError = MutableStateFlow<String?>(null)
+  private val _unauthorizedError = MutableStateFlow<String?>(null)
+  val unauthorizedError: StateFlow<String?> = _unauthorizedError.asStateFlow()
 
   private val _voiceDraft = MutableStateFlow<VoiceTaskDraftResult?>(null)
   val voiceDraft: StateFlow<VoiceTaskDraftResult?> = _voiceDraft.asStateFlow()
@@ -123,13 +127,37 @@ class FunscholarViewModel(
   private val _integrationHealth = MutableStateFlow<IntegrationHealthReport?>(null)
   val integrationHealth: StateFlow<IntegrationHealthReport?> = _integrationHealth.asStateFlow()
 
+  private val _lastTestDispatch = MutableStateFlow<WhatsappTestDispatchResult?>(null)
+  val lastTestDispatch: StateFlow<WhatsappTestDispatchResult?> = _lastTestDispatch.asStateFlow()
+
+  private val _whatsappIntegrationError = MutableStateFlow<String?>(null)
+  val whatsappIntegrationError: StateFlow<String?> = _whatsappIntegrationError.asStateFlow()
+
   init {
+    ensureProfileLoaded()
+  }
+
+  fun retryProfileInitialization() {
+    _profileEnsureError.value = null
+    _unauthorizedError.value = null
+    ensureProfileLoaded()
+  }
+
+  private fun ensureProfileLoaded() {
     viewModelScope.launch {
       val firebaseUser = Firebase.auth.currentUser
       if (firebaseUser != null && firebaseUser.uid == currentUserId) {
         val result = repository.ensureCurrentUserProfile(firebaseUser)
         if (result.isFailure) {
-          _profileEnsureError.value = result.exceptionOrNull()?.localizedMessage ?: "Failed to initialize user profile"
+          val err = result.exceptionOrNull()
+          if (err is UnauthorizedAccountException) {
+            _unauthorizedError.value = err.message ?: "Account not authorised."
+          } else {
+            _profileEnsureError.value = err?.localizedMessage ?: "Failed to load your Task Manager profile."
+          }
+        } else {
+          _profileEnsureError.value = null
+          _unauthorizedError.value = null
         }
       }
     }
@@ -138,11 +166,12 @@ class FunscholarViewModel(
   val currentUserState: StateFlow<UiState<UserProfile?>> = combine(
     repository.observeCurrentUser(currentUserId).toUiState("profile"),
     _profileEnsureError,
-  ) { state, ensureErr ->
-    if (ensureErr != null && state is UiState.Success && state.data == null) {
-      UiState.Error(ensureErr)
-    } else {
-      state
+    _unauthorizedError,
+  ) { state, ensureErr, unauthErr ->
+    when {
+      unauthErr != null -> UiState.Error(unauthErr)
+      ensureErr != null && state is UiState.Success && state.data == null -> UiState.Error(ensureErr)
+      else -> state
     }
   }.stateIn(
     scope = viewModelScope,
@@ -551,6 +580,7 @@ class FunscholarViewModel(
   fun checkWhatsappBackendHealth(backendUrlOverride: String? = null) {
     viewModelScope.launch {
       _isBusy.value = true
+      _whatsappIntegrationError.value = null
       val res = repository.fetchIntegrationHealth(backendUrlOverride)
       _isBusy.value = false
       res.onSuccess { report ->
@@ -558,7 +588,9 @@ class FunscholarViewModel(
         val prefix = if (report.connected) "LIVE CONNECTED" else "${report.providerMode} (${report.status})"
         _actionMessage.emit("$prefix: ${report.details}")
       }.onFailure { err ->
-        _actionMessage.emit(err.localizedMessage ?: "Backend health check failed")
+        val msg = err.localizedMessage ?: "Backend health check failed"
+        _whatsappIntegrationError.value = msg
+        _actionMessage.emit(msg)
       }
     }
   }
@@ -566,12 +598,21 @@ class FunscholarViewModel(
   fun sendWhatsappTestMessage(backendUrlOverride: String?, toPhoneRaw: String) {
     viewModelScope.launch {
       _isBusy.value = true
+      _whatsappIntegrationError.value = null
       val res = repository.sendBackendTestMessage(backendUrlOverride, toPhoneRaw)
       _isBusy.value = false
-      res.onSuccess { msg ->
+      res.onSuccess { result ->
+        _lastTestDispatch.value = result
+        val msg = if (result.messageId.isNotBlank()) {
+          "WhatsApp test sent (${result.deliveryStatus}) • ID: ${result.messageId}"
+        } else {
+          "WhatsApp test response: ${result.deliveryStatus}"
+        }
         _actionMessage.emit(msg)
       }.onFailure { err ->
-        _actionMessage.emit(err.localizedMessage ?: "Test message dispatch failed")
+        val msg = err.localizedMessage ?: "Test message dispatch failed"
+        _whatsappIntegrationError.value = msg
+        _actionMessage.emit(msg)
       }
     }
   }

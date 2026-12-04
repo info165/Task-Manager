@@ -32,7 +32,7 @@ export interface MetaTemplatePayload {
   template: {
     name: string;
     language: { code: string };
-    components: Array<Record<string, unknown>>;
+    components?: Array<Record<string, unknown>>;
   };
 }
 
@@ -265,6 +265,25 @@ export function buildInWindowTaskActionButtons(
         })),
       },
     },
+  };
+}
+
+export function buildHelloWorldTemplate(
+  languageCode: string = "en_US"
+): { payload: MetaTemplatePayload; previewBody: string } {
+  const cleanLang = (languageCode || "en_US").trim() || "en_US";
+  const payload: MetaTemplatePayload = {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    type: "template",
+    template: {
+      name: "hello_world",
+      language: { code: cleanLang },
+    },
+  };
+  return {
+    payload,
+    previewBody: `WhatsApp Cloud API test template (hello_world • ${cleanLang})`,
   };
 }
 

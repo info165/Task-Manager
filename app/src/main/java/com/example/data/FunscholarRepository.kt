@@ -25,6 +25,7 @@ import com.example.model.VoiceTaskDraftResult
 import com.example.model.VoiceTaskExtraction
 import com.example.model.WhatsappConfig
 import com.example.model.WhatsappMessageLog
+import com.example.model.WhatsappTestDispatchResult
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
@@ -47,6 +48,8 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+
+class UnauthorizedAccountException(message: String) : Exception(message)
 
 class FunscholarRepository(
   private val db: FirebaseFirestore,
@@ -89,7 +92,9 @@ class FunscholarRepository(
   }
 
   private fun isBootstrappedAdminUser(user: FirebaseUser? = auth.currentUser): Boolean {
-    return user != null && user.isEmailVerified && user.email == BOOTSTRAPPED_ADMIN_EMAIL
+    return user != null &&
+      user.isEmailVerified &&
+      user.email?.trim()?.equals(BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true) == true
   }
 
   // --- PROFILE & AUTH INITIALIZATION ---
@@ -115,6 +120,12 @@ class FunscholarRepository(
 
   suspend fun ensureCurrentUserProfile(firebaseUser: FirebaseUser): Result<UserProfile> {
     val uid = firebaseUser.uid
+    val email = (firebaseUser.email ?: "").trim().take(150)
+    if (email.isBlank()) {
+      return Result.failure(
+        UnauthorizedAccountException("Account not authorised: Signed-in Google account has no email address.")
+      )
+    }
     val path = "$COL_USERS/$uid"
     return try {
       val docRef = db.collection(COL_USERS).document(uid)
@@ -123,7 +134,14 @@ class FunscholarRepository(
       if (snap.exists()) {
         val existing = snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         if (existing != null) {
-          if (isBootAdmin && existing.roleEnum != UserRole.ADMIN) {
+          if (!existing.active && !isBootAdmin) {
+            return Result.failure(
+              UnauthorizedAccountException(
+                "Account not authorised: $email has been deactivated. Contact your administrator."
+              )
+            )
+          }
+          if (isBootAdmin && (existing.roleEnum != UserRole.ADMIN || !existing.active)) {
             docRef.update(
               mapOf(
                 "role" to UserRole.ADMIN.name,
@@ -131,52 +149,124 @@ class FunscholarRepository(
                 "updatedAt" to FieldValue.serverTimestamp(),
               )
             ).await()
+            return Result.success(existing.copy(role = UserRole.ADMIN.name, active = true))
           }
           return Result.success(existing)
         }
       }
 
-      val assignedRole = if (isBootAdmin) UserRole.ADMIN else UserRole.EMPLOYEE
-      val displayName = (firebaseUser.displayName ?: "").ifBlank {
-        firebaseUser.email?.substringBefore("@")?.replaceFirstChar { it.uppercase() } ?: "Funscholar User"
-      }.take(100)
-      val email = (firebaseUser.email ?: "").take(150)
+      if (isBootAdmin) {
+        val displayName = (firebaseUser.displayName ?: "").ifBlank {
+          email.substringBefore("@").replaceFirstChar { it.uppercase() }.ifBlank { "Administrator" }
+        }.take(100)
 
-      val payload = mapOf(
+        val payload = mapOf(
+          "userId" to uid,
+          "employeeCode" to "FS-${uid.take(6).uppercase()}",
+          "name" to displayName,
+          "email" to email,
+          "mobileNumber" to "",
+          "whatsappNumber" to "",
+          "departmentId" to "dept_management",
+          "department" to "Management",
+          "designation" to "Administrator",
+          "skills" to emptyList<String>(),
+          "role" to UserRole.ADMIN.name,
+          "reportingManagerId" to "",
+          "reportingManagerName" to "",
+          "managerUids" to emptyList<String>(),
+          "teamIds" to emptyList<String>(),
+          "active" to true,
+          "availabilityStatus" to AvailabilityStatus.AVAILABLE.name,
+          "currentOpenTaskCount" to 0,
+          "preferredLanguage" to SpeechLanguageOption.EN_IN.code,
+          "whatsappNotificationConsent" to true,
+          "notificationsEnabled" to true,
+          "createdBy" to uid,
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        docRef.set(payload).await()
+        seedInitialSettingsIfMissing(uid)
+
+        val created = docRef.get().await()
+          .toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+          ?: UserProfile(id = uid, userId = uid, name = displayName, email = email, role = UserRole.ADMIN.name)
+        return Result.success(created)
+      }
+
+      // Check for an existing pre-provisioned employee record matching the verified email.
+      val preProvisioned = if (firebaseUser.isEmailVerified) {
+        runCatching {
+          db.collection(COL_USERS)
+            .whereEqualTo("email", email)
+            .limit(1)
+            .get()
+            .await()
+        }.getOrNull()?.documents?.firstOrNull()
+          ?.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+      } else {
+        null
+      }
+
+      if (preProvisioned == null) {
+        return Result.failure(
+          UnauthorizedAccountException(
+            "Account not authorised: $email is not registered in Task Manager. Contact your administrator."
+          )
+        )
+      }
+
+      if (!preProvisioned.active) {
+        return Result.failure(
+          UnauthorizedAccountException(
+            "Account not authorised: $email has been deactivated. Contact your administrator."
+          )
+        )
+      }
+
+      val resolvedRole = when (preProvisioned.roleEnum) {
+        UserRole.ADMIN -> UserRole.EMPLOYEE // Never auto-assign ADMIN to newly linked accounts
+        UserRole.MANAGER -> UserRole.MANAGER
+        UserRole.EMPLOYEE -> UserRole.EMPLOYEE
+      }
+      val displayName = preProvisioned.name.ifBlank {
+        (firebaseUser.displayName ?: "").ifBlank {
+          email.substringBefore("@").replaceFirstChar { it.uppercase() }.ifBlank { "Team Member" }
+        }
+      }.take(100)
+
+      val claimedPayload = mapOf(
         "userId" to uid,
-        "employeeCode" to "FS-${uid.take(6).uppercase()}",
+        "employeeCode" to preProvisioned.employeeCode.ifBlank { "FS-${uid.take(6).uppercase()}" },
         "name" to displayName,
         "email" to email,
-        "mobileNumber" to "",
-        "whatsappNumber" to "",
-        "departmentId" to if (assignedRole == UserRole.ADMIN) "dept_management" else "dept_operations",
-        "department" to if (assignedRole == UserRole.ADMIN) "Management" else "Operations",
-        "designation" to if (assignedRole == UserRole.ADMIN) "Administrator" else "Team Member",
-        "skills" to emptyList<String>(),
-        "role" to assignedRole.name,
-        "reportingManagerId" to "",
-        "reportingManagerName" to "",
-        "managerUids" to emptyList<String>(),
-        "teamIds" to emptyList<String>(),
+        "mobileNumber" to preProvisioned.mobileNumber,
+        "whatsappNumber" to preProvisioned.whatsappNumber,
+        "departmentId" to preProvisioned.departmentId.ifBlank { "dept_operations" },
+        "department" to preProvisioned.department.ifBlank { "Operations" },
+        "designation" to preProvisioned.designation.ifBlank { "Team Member" },
+        "skills" to preProvisioned.skills,
+        "role" to resolvedRole.name,
+        "reportingManagerId" to preProvisioned.reportingManagerId,
+        "reportingManagerName" to preProvisioned.reportingManagerName,
+        "managerUids" to preProvisioned.managerUids,
+        "teamIds" to preProvisioned.teamIds,
         "active" to true,
-        "availabilityStatus" to AvailabilityStatus.AVAILABLE.name,
-        "currentOpenTaskCount" to 0,
-        "preferredLanguage" to SpeechLanguageOption.EN_IN.code,
-        "whatsappNotificationConsent" to true,
-        "notificationsEnabled" to true,
+        "availabilityStatus" to preProvisioned.availabilityStatus,
+        "currentOpenTaskCount" to preProvisioned.currentOpenTaskCount,
+        "preferredLanguage" to preProvisioned.preferredLanguage,
+        "whatsappNotificationConsent" to preProvisioned.whatsappNotificationConsent,
+        "notificationsEnabled" to preProvisioned.notificationsEnabled,
         "createdBy" to uid,
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp(),
       )
-      docRef.set(payload).await()
-
-      if (assignedRole == UserRole.ADMIN) {
-        seedInitialSettingsIfMissing(uid)
-      }
+      docRef.set(claimedPayload).await()
 
       val created = docRef.get().await()
         .toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-        ?: UserProfile(id = uid, userId = uid, name = displayName, email = email, role = assignedRole.name)
+        ?: preProvisioned.copy(id = uid, userId = uid, name = displayName, email = email, role = resolvedRole.name)
       Result.success(created)
     } catch (e: CancellationException) {
       throw e
@@ -1810,7 +1900,7 @@ class FunscholarRepository(
   suspend fun sendBackendTestMessage(
     backendUrlOverride: String?,
     toPhoneRaw: String,
-  ): Result<String> {
+  ): Result<WhatsappTestDispatchResult> {
     return try {
       val user = auth.currentUser ?: throw IllegalStateException("Not signed in")
       val normalized = PhoneFormatUtils.normalizeToE164(toPhoneRaw)

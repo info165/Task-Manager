@@ -1,13 +1,18 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.Image
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,16 +25,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AssignmentTurnedIn
-import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.TaskAlt
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,181 +42,241 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.example.R
 import com.example.auth.GoogleSignInButton
-import com.example.ui.components.ErrorBannerCard
 
 @Composable
 fun LoginScreen(
   onAuthSuccess: () -> Unit,
+  initialError: String? = null,
+  onClearExternalError: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
-  var errorMessage by remember { mutableStateOf<String?>(null) }
+  var errorMessage by remember { mutableStateOf(initialError) }
 
-  Box(
-    contentAlignment = Alignment.Center,
+  LaunchedEffect(initialError) {
+    if (initialError != null) {
+      errorMessage = initialError
+    }
+  }
+
+  BoxWithConstraints(
     modifier = modifier
       .fillMaxSize()
-      .background(
-        Brush.verticalGradient(
-          colors = listOf(
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-            MaterialTheme.colorScheme.background,
-          )
-        )
-      )
+      .background(MaterialTheme.colorScheme.background)
       .safeDrawingPadding(),
   ) {
+    val viewportHeight = maxHeight
+
     Column(
       horizontalAlignment = Alignment.CenterHorizontally,
       modifier = Modifier
-        .widthIn(max = 520.dp)
-        .fillMaxSize()
+        .fillMaxWidth()
+        .defaultMinSize(minHeight = viewportHeight)
         .verticalScroll(rememberScrollState())
-        .padding(horizontal = 24.dp, vertical = 24.dp),
+        .padding(horizontal = 24.dp, vertical = 28.dp),
     ) {
-      Spacer(modifier = Modifier.height(12.dp))
-
-      Card(
-        shape = MaterialTheme.shapes.extraLarge,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
-        modifier = Modifier
-          .fillMaxWidth()
-          .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.extraLarge),
+      // Top minimalist product identity
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+        modifier = Modifier.padding(top = 8.dp),
       ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-          Image(
-            painter = painterResource(id = R.drawable.img_hero_banner_1796231363078),
-            contentDescription = "Funscholar Task Manager workspace banner",
-            contentScale = ContentScale.Crop,
+        Box(
+          contentAlignment = Alignment.Center,
+          modifier = Modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.primaryContainer),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.TaskAlt,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp),
+          )
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Text(
+          text = "Task Manager",
+          style = MaterialTheme.typography.titleLarge,
+          fontWeight = FontWeight.SemiBold,
+          color = MaterialTheme.colorScheme.onBackground,
+        )
+      }
+
+      Spacer(modifier = Modifier.weight(1f, fill = true))
+      Spacer(modifier = Modifier.height(28.dp))
+
+      // Balanced central workspace column for phones and tablets
+      Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+          .widthIn(max = 420.dp)
+          .fillMaxWidth(),
+      ) {
+        Text(
+          text = "Welcome back.",
+          style = MaterialTheme.typography.displaySmall,
+          fontWeight = FontWeight.Bold,
+          color = MaterialTheme.colorScheme.onBackground,
+          textAlign = TextAlign.Center,
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Text(
+          text = "Everything your team needs to get work done.",
+          style = MaterialTheme.typography.bodyLarge,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          textAlign = TextAlign.Center,
+        )
+
+        Spacer(modifier = Modifier.height(32.dp))
+
+        Surface(
+          shape = RoundedCornerShape(24.dp),
+          color = MaterialTheme.colorScheme.surface,
+          tonalElevation = 0.dp,
+          shadowElevation = 2.dp,
+          border = BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant,
+          ),
+          modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(),
+        ) {
+          Column(
             modifier = Modifier
               .fillMaxWidth()
-              .height(180.dp)
-              .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)),
-          )
-
-          Column(modifier = Modifier.padding(24.dp)) {
-            Surface(
-              color = MaterialTheme.colorScheme.primaryContainer,
-              shape = RoundedCornerShape(8.dp),
-            ) {
-              Text(
-                text = "INTERNAL OPERATIONS SUITE",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-              )
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
+              .padding(horizontal = 24.dp, vertical = 28.dp),
+          ) {
             Text(
-              text = "Funscholar Task Manager",
-              style = MaterialTheme.typography.headlineMedium,
+              text = "Sign in",
+              style = MaterialTheme.typography.headlineSmall,
+              fontWeight = FontWeight.SemiBold,
               color = MaterialTheme.colorScheme.onSurface,
             )
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             Text(
-              text = "Master task database for departments, team leaders, and employees with Cloud Firestore sync and WhatsApp integration tracking.",
+              text = "Use your company Google account to continue.",
               style = MaterialTheme.typography.bodyMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            Spacer(modifier = Modifier.height(20.dp))
-
-            FeaturePillRow(
-              icon = Icons.Default.AssignmentTurnedIn,
-              title = "Track Every Assignment",
-              subtitle = "Independent multi-employee progress & approval workflows",
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            FeaturePillRow(
-              icon = Icons.Default.Groups,
-              title = "Department & Team Hierarchy",
-              subtitle = "Role-scoped dashboards for Admin, Manager, and Employee",
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            FeaturePillRow(
-              icon = Icons.Default.Security,
-              title = "Enterprise Google Sign-In",
-              subtitle = "Secured with Firebase Auth & zero-trust Firestore rules",
-            )
-
-            if (errorMessage != null) {
-              Spacer(modifier = Modifier.height(16.dp))
-              ErrorBannerCard(message = errorMessage!!)
+            AnimatedVisibility(
+              visible = errorMessage != null,
+              enter = fadeIn(),
+              exit = fadeOut(),
+            ) {
+              Column {
+                Spacer(modifier = Modifier.height(18.dp))
+                LoginErrorNotice(
+                  message = errorMessage.orEmpty(),
+                  onDismiss = {
+                    errorMessage = null
+                    onClearExternalError()
+                  },
+                )
+              }
             }
 
             Spacer(modifier = Modifier.height(24.dp))
 
             GoogleSignInButton(
+              onAuthStart = {
+                errorMessage = null
+                onClearExternalError()
+              },
               onAuthSuccess = {
                 errorMessage = null
+                onClearExternalError()
                 onAuthSuccess()
               },
-              onAuthError = { msg -> errorMessage = msg },
+              onAuthError = { msg ->
+                errorMessage = msg
+              },
+              onAuthCancelled = { msg ->
+                errorMessage = msg
+              },
             )
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(16.dp))
+
             Text(
-              text = "Sign in with your company Google account. Admins and Managers can manage teams and verify task completions.",
+              text = "Authorised employees only.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
+              textAlign = TextAlign.Center,
+              modifier = Modifier.fillMaxWidth(),
             )
           }
         }
       }
+
+      Spacer(modifier = Modifier.height(28.dp))
+      Spacer(modifier = Modifier.weight(1f, fill = true))
+
+      Text(
+        text = "© Funscholar",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.padding(bottom = 8.dp),
+      )
     }
   }
 }
 
 @Composable
-private fun FeaturePillRow(
-  icon: ImageVector,
-  title: String,
-  subtitle: String,
+private fun LoginErrorNotice(
+  message: String,
+  onDismiss: () -> Unit,
 ) {
-  Row(
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.Start,
+  Surface(
+    shape = RoundedCornerShape(14.dp),
+    color = MaterialTheme.colorScheme.errorContainer,
+    border = BorderStroke(
+      width = 1.dp,
+      color = MaterialTheme.colorScheme.error.copy(alpha = 0.25f),
+    ),
     modifier = Modifier.fillMaxWidth(),
   ) {
-    Box(
-      contentAlignment = Alignment.Center,
-      modifier = Modifier
-        .size(40.dp)
-        .clip(RoundedCornerShape(10.dp))
-        .background(MaterialTheme.colorScheme.primaryContainer),
+    Row(
+      verticalAlignment = Alignment.Top,
+      modifier = Modifier.padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
     ) {
       Icon(
-        imageVector = icon,
-        contentDescription = title,
-        tint = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.size(20.dp),
+        imageVector = Icons.Outlined.ErrorOutline,
+        contentDescription = "Authentication error",
+        tint = MaterialTheme.colorScheme.error,
+        modifier = Modifier
+          .padding(top = 1.dp)
+          .size(18.dp),
       )
-    }
-    Spacer(modifier = Modifier.width(12.dp))
-    Column(modifier = Modifier.weight(1f)) {
+      Spacer(modifier = Modifier.width(10.dp))
       Text(
-        text = title,
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.onSurface,
-      )
-      Text(
-        text = subtitle,
+        text = message,
         style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        color = MaterialTheme.colorScheme.onErrorContainer,
+        modifier = Modifier.weight(1f),
       )
+      IconButton(
+        onClick = onDismiss,
+        modifier = Modifier.size(32.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Close,
+          contentDescription = "Dismiss error",
+          tint = MaterialTheme.colorScheme.onErrorContainer,
+          modifier = Modifier.size(16.dp),
+        )
+      }
     }
   }
 }

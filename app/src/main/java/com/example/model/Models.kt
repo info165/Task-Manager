@@ -286,9 +286,17 @@ data class WhatsappConfig(
   val businessPhoneNumber: String = "+919000000000",
   val backendServiceUrl: String = "",
   val webhookEndpoint: String = "",
+  val webhookVerified: Boolean = false,
+  val webhookStatus: String = "NOT_CONFIGURED",
+  val lastWebhookVerifiedAt: Timestamp? = null,
   val lastWebhookReceivedAt: Timestamp? = null,
   val lastHealthCheckAt: Timestamp? = null,
   val healthCheckSummary: String = "",
+  val lastTestMessageId: String = "",
+  val lastTestDeliveryStatus: String = "",
+  val lastTestRecipient: String = "",
+  val lastTestError: String = "",
+  val lastTestSentAt: Timestamp? = null,
   val templateTaskAssignedStatus: String = "PENDING_WEBHOOK_SETUP",
   val templateReminderStatus: String = "PENDING_WEBHOOK_SETUP",
   val templateOverdueTaskStatus: String = "PENDING_WEBHOOK_SETUP",
@@ -296,6 +304,16 @@ data class WhatsappConfig(
   val autoSendOnTaskAssign: Boolean = true,
   val updatedBy: String = "",
   @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+data class WhatsappTestDispatchResult(
+  val ok: Boolean = false,
+  val mode: String = "MOCK",
+  val deliveryStatus: String = "",
+  val messageId: String = "",
+  val recipientPhoneE164: String = "",
+  val templateName: String = "hello_world",
+  val errorMessage: String = "",
 )
 
 @Keep
@@ -410,6 +428,7 @@ data class IntegrationHealthReport(
   val firebaseStatus: String = "UNKNOWN",
   val whatsappConnectionStatus: String = "UNKNOWN",
   val webhookStatus: String = "NOT_CONFIGURED",
+  val webhookVerified: Boolean = false,
   val lastWebhookReceivedAt: String? = null,
   val lastSuccessfulMessageAt: String? = null,
   val failedMessageCount: Int = 0,

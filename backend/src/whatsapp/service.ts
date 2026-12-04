@@ -26,6 +26,7 @@ import { DispatchResult, HealthCheckResult, WhatsAppProvider } from "./provider"
 import {
   MetaOutboundPayload,
   buildCompletionAcknowledgementTemplate,
+  buildHelloWorldTemplate,
   buildInWindowTaskActionButtons,
   buildTaskAssignmentTemplate,
   buildTaskReminderTemplate,
@@ -131,6 +132,11 @@ export interface SimpleWhatsAppHealthResponse {
   graphApiVersion: string;
   lastWebhookVerifiedAt: string | null;
   lastWebhookReceivedAt: string | null;
+  lastTestMessageId: string | null;
+  lastTestDeliveryStatus: string | null;
+  lastTestRecipient: string | null;
+  lastTestError: string | null;
+  lastSuccessfulMessageAt: string | null;
   credentialsConfigured: {
     hasAccessToken: boolean;
     hasPhoneNumberId: boolean;
@@ -833,30 +839,38 @@ export class FunscholarWhatsAppService {
 
   /**
    * Sends a single admin test message for verifying LIVE Cloud API connectivity.
+   * Defaults to Meta's pre-approved hello_world template for initial onboarding.
    */
   async sendTestMessage(params: {
     toPhoneE164: string;
     actorUid: string;
     taskCode?: string;
-  }): Promise<DispatchResult> {
+    templateName?: "hello_world" | "task_assignment";
+    languageCode?: string;
+  }): Promise<DispatchResult & { templateName: string; toPhoneE164: string }> {
     const cleanPhone = normalizePhoneToE164(params.toPhoneE164) || "";
-    const testCode = params.taskCode || "FS-2026-00000";
-    const { payload, previewBody } = buildTaskAssignmentTemplate(
-      {
-        employeeName: "Integration Tester",
-        taskCode: testCode,
-        taskTitle: "WhatsApp Cloud API Connectivity Verification",
-        taskDescription: "Automated configuration verification from Funscholar Task Manager.",
-        priority: "MEDIUM",
-        deadlineFormatted: formatDeadlineIST(Timestamp.now()),
-        instructions: "No action required. Reply HELP to verify inbound webhook.",
-      },
-      this.config.metaTemplateLanguage
-    );
+    const testCode = params.taskCode || "CONNECTIVITY_TEST";
+    const chosenTemplate = params.templateName || "hello_world";
+    const built =
+      chosenTemplate === "task_assignment"
+        ? buildTaskAssignmentTemplate(
+            {
+              employeeName: "Integration Tester",
+              taskCode: testCode,
+              taskTitle: "WhatsApp Cloud API Connectivity Verification",
+              taskDescription:
+                "Automated configuration verification from Funscholar Task Manager.",
+              priority: "MEDIUM",
+              deadlineFormatted: formatDeadlineIST(Timestamp.now()),
+              instructions: "No action required. Reply HELP to verify inbound webhook.",
+            },
+            params.languageCode || this.config.metaTemplateLanguage
+          )
+        : buildHelloWorldTemplate(params.languageCode || "en_US");
 
     const dispatchRes = await this.provider.sendMessage(
       { phoneE164: cleanPhone },
-      payload
+      built.payload
     );
 
     await this.logWhatsAppMessage({
@@ -866,8 +880,8 @@ export class FunscholarWhatsAppService {
       recipientName: "Integration Test",
       recipientPhoneE164: cleanPhone,
       direction: "OUTBOUND",
-      templateName: "task_assignment",
-      messageBody: previewBody,
+      templateName: chosenTemplate,
+      messageBody: built.previewBody,
       deliveryStatus: dispatchRes.deliveryStatus,
       mode: logModeLabel(this.provider),
       externalMessageId: dispatchRes.externalMessageId,
@@ -877,7 +891,29 @@ export class FunscholarWhatsAppService {
       viewerUids: [params.actorUid],
     });
 
-    return dispatchRes;
+    await this.db
+      .collection("systemSettings")
+      .doc("whatsappConfig")
+      .set(
+        {
+          settingType: "WHATSAPP_CONFIG",
+          lastTestMessageId: dispatchRes.externalMessageId.slice(0, 150),
+          lastTestDeliveryStatus: dispatchRes.deliveryStatus.slice(0, 60),
+          lastTestRecipient: cleanPhone.slice(0, 25),
+          lastTestError: dispatchRes.errorMessage.slice(0, 500),
+          lastTestSentAt: FieldValue.serverTimestamp(),
+          updatedBy: params.actorUid,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      )
+      .catch(() => undefined);
+
+    return {
+      ...dispatchRes,
+      templateName: chosenTemplate,
+      toPhoneE164: cleanPhone,
+    };
   }
 
   /**
@@ -2325,6 +2361,23 @@ export class FunscholarWhatsAppService {
               ...(errDetail ? { errorMessage: errDetail.slice(0, 500) } : {}),
             });
           }
+
+          const waCfgRef = this.db.collection("systemSettings").doc("whatsappConfig");
+          const waCfgSnap = await waCfgRef.get().catch(() => null);
+          if (waCfgSnap?.exists && waCfgSnap.data()?.lastTestMessageId === wamid) {
+            await waCfgRef
+              .set(
+                {
+                  settingType: "WHATSAPP_CONFIG",
+                  lastTestDeliveryStatus: mappedStatus,
+                  lastTestError: errDetail.slice(0, 500),
+                  updatedBy: "system_webhook",
+                  updatedAt: FieldValue.serverTimestamp(),
+                },
+                { merge: true }
+              )
+              .catch(() => undefined);
+          }
           processedStatuses += 1;
         }
 
@@ -2413,12 +2466,21 @@ export class FunscholarWhatsAppService {
     let webhookVerified = false;
     let lastWebhookVerifiedAt: string | null = null;
     let lastWebhookReceivedAt: string | null = null;
+    let lastTestMessageId: string | null = null;
+    let lastTestDeliveryStatus: string | null = null;
+    let lastTestRecipient: string | null = null;
+    let lastTestError: string | null = null;
+    let lastSuccessfulMessageAt: string | null = null;
 
     try {
-      const configSnap = await this.db
-        .collection("systemSettings")
-        .doc("whatsappConfig")
-        .get();
+      const [configSnap, msgSnap] = await Promise.all([
+        this.db.collection("systemSettings").doc("whatsappConfig").get(),
+        this.db
+          .collection("whatsappMessages")
+          .where("direction", "==", "OUTBOUND")
+          .limit(50)
+          .get(),
+      ]);
       const data = configSnap.data();
       webhookVerified = data?.webhookVerified === true;
       const verifiedTs = data?.lastWebhookVerifiedAt as Timestamp | undefined;
@@ -2428,6 +2490,36 @@ export class FunscholarWhatsAppService {
       const receivedTs = data?.lastWebhookReceivedAt as Timestamp | undefined;
       if (receivedTs) {
         lastWebhookReceivedAt = receivedTs.toDate().toISOString();
+      }
+      lastTestMessageId =
+        typeof data?.lastTestMessageId === "string" && data.lastTestMessageId.trim()
+          ? data.lastTestMessageId.trim()
+          : null;
+      lastTestDeliveryStatus =
+        typeof data?.lastTestDeliveryStatus === "string" && data.lastTestDeliveryStatus.trim()
+          ? data.lastTestDeliveryStatus.trim()
+          : null;
+      lastTestRecipient =
+        typeof data?.lastTestRecipient === "string" && data.lastTestRecipient.trim()
+          ? data.lastTestRecipient.trim()
+          : null;
+      lastTestError =
+        typeof data?.lastTestError === "string" && data.lastTestError.trim()
+          ? data.lastTestError.trim()
+          : null;
+
+      let newestSuccessMs = 0;
+      for (const d of msgSnap.docs) {
+        const msgData = d.data();
+        const st = String(msgData.deliveryStatus || "").toUpperCase();
+        if (st === "SENT" || st === "DELIVERED" || st === "READ") {
+          const ts = (msgData.statusUpdatedAt || msgData.createdAt) as Timestamp | undefined;
+          const ms = ts?.toMillis() || 0;
+          if (ms > newestSuccessMs) newestSuccessMs = ms;
+        }
+      }
+      if (newestSuccessMs > 0) {
+        lastSuccessfulMessageAt = new Date(newestSuccessMs).toISOString();
       }
     } catch {
       firebaseStatus = "ERROR";
@@ -2465,6 +2557,11 @@ export class FunscholarWhatsAppService {
       graphApiVersion: waHealth.graphApiVersion,
       lastWebhookVerifiedAt,
       lastWebhookReceivedAt,
+      lastTestMessageId,
+      lastTestDeliveryStatus,
+      lastTestRecipient,
+      lastTestError,
+      lastSuccessfulMessageAt,
       credentialsConfigured: {
         hasAccessToken: waHealth.credentials.hasAccessToken,
         hasPhoneNumberId: waHealth.credentials.hasPhoneNumberId,

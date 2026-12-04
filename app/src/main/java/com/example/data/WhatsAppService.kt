@@ -36,7 +36,7 @@ class MockWhatsAppService : WhatsAppIntegrationService {
   override val isMockMode: Boolean = true
 
   override suspend fun buildTaskAssignedBody(task: TaskItem, recipientName: String): String {
-    return "[Funscholar Task ${task.taskCode}] Hi $recipientName, you have been assigned '${task.title}' (Priority: ${task.priorityEnum.label}, Dept: ${task.department}). Reply ACCEPTED, IN_PROGRESS, BLOCKED, or DONE."
+    return "[Task ${task.taskCode}] Hi $recipientName, you have been assigned '${task.title}' (Priority: ${task.priorityEnum.label}, Dept: ${task.department}). Reply ACCEPTED, IN_PROGRESS, BLOCKED, or DONE."
   }
 
   override suspend fun buildReminderBody(task: TaskItem, recipientName: String): String {

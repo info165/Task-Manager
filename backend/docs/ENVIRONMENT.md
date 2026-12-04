@@ -17,7 +17,7 @@ Never place Meta WhatsApp credentials or `GEMINI_API_KEY` in Android source code
 
 ## Optional Runtime Env Vars
 
-- `GOOGLE_CLOUD_PROJECT`: `cm141125`
+- `GOOGLE_CLOUD_PROJECT`: `task-manager-516610`
 - `FIRESTORE_DATABASE_ID`: `ai-studio-android-funschol-f6c3f9ae-ba0b-45c2-8f33-04696daabb9f`
 - `WHATSAPP_PROVIDER_MODE`: `auto` (default), `mock`, or `live`
 - `AI_PROVIDER_MODE`: `auto` (default), `mock`, or `live`
@@ -32,7 +32,7 @@ Never place Meta WhatsApp credentials or `GEMINI_API_KEY` in Android source code
 ## Creating Secrets in Google Cloud Secret Manager
 
 ```bash
-export PROJECT_ID="cm141125"
+export PROJECT_ID="task-manager-516610"
 
 for SECRET in \
   meta-whatsapp-access-token \

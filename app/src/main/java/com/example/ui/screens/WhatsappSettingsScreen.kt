@@ -57,6 +57,7 @@ import com.example.model.UserProfile
 import com.example.model.UserRole
 import com.example.model.WhatsappConfig
 import com.example.model.WhatsappMessageLog
+import com.example.model.WhatsappTestDispatchResult
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.MockModeBanner
 import com.example.ui.components.RoleBadge
@@ -83,8 +84,11 @@ fun WhatsappSettingsScreen(
   onSignOut: () -> Unit,
   integrationSettings: IntegrationSettingsDoc = IntegrationSettingsDoc(),
   integrationHealth: IntegrationHealthReport? = null,
+  lastTestDispatch: WhatsappTestDispatchResult? = null,
+  integrationError: String? = null,
   modifier: Modifier = Modifier,
 ) {
+  val isAdmin = profile.roleEnum == UserRole.ADMIN
   var myName by remember(profile.name) { mutableStateOf(profile.name) }
   var myMobile by remember(profile.mobileNumber) { mutableStateOf(profile.mobileNumber) }
   var myWhatsapp by remember(profile.whatsappNumber) { mutableStateOf(profile.whatsappNumber) }
@@ -94,7 +98,9 @@ fun WhatsappSettingsScreen(
   var backendUrl by remember(config.backendServiceUrl) { mutableStateOf(config.backendServiceUrl) }
   var webhookUrl by remember(config.webhookEndpoint) { mutableStateOf(config.webhookEndpoint) }
   var autoSend by remember(config.autoSendOnTaskAssign) { mutableStateOf(config.autoSendOnTaskAssign) }
-  var testRecipientPhone by remember(profile.whatsappNumber) { mutableStateOf(profile.whatsappNumber) }
+  var testRecipientPhone by remember(profile.whatsappNumber, config.lastTestRecipient) {
+    mutableStateOf(config.lastTestRecipient.ifBlank { profile.whatsappNumber })
+  }
   var profileError by remember { mutableStateOf<String?>(null) }
 
   val notificationPermLauncher = rememberLauncherForActivityResult(
@@ -114,7 +120,8 @@ fun WhatsappSettingsScreen(
 
   val firebaseStatus = integrationHealth?.firebaseStatus ?: integrationSettings.firebaseStatus
   val waConnStatus = integrationHealth?.whatsappConnectionStatus ?: config.connectionStatus
-  val webhookStatus = integrationHealth?.webhookStatus ?: integrationSettings.webhookStatus
+  val webhookStatus = integrationHealth?.webhookStatus ?: config.webhookStatus.ifBlank { integrationSettings.webhookStatus }
+  val webhookVerified = integrationHealth?.webhookVerified ?: config.webhookVerified
   val asrStatus = integrationHealth?.asrHealth?.status ?: integrationSettings.asrStatus
   val geminiStatus = integrationHealth?.geminiHealth?.status ?: integrationSettings.geminiStatus
   val lastWebhookText = integrationHealth?.lastWebhookReceivedAt
@@ -122,6 +129,30 @@ fun WhatsappSettingsScreen(
   val lastSuccessText = integrationHealth?.lastSuccessfulMessageAt
     ?: if (integrationSettings.lastSuccessfulMessageAt != null) DateFormatUtils.formatDateTime(integrationSettings.lastSuccessfulMessageAt) else "None yet"
   val failedCount = integrationHealth?.failedMessageCount ?: failedLogs.size
+
+  val activeTestMessageId = lastTestDispatch?.messageId?.takeIf { it.isNotBlank() }
+    ?: config.lastTestMessageId.takeIf { it.isNotBlank() }
+    ?: messages.firstOrNull { it.direction == "OUTBOUND" && it.templateName == "hello_world" }?.externalMessageId.orEmpty()
+  val matchedTestLog = remember(messages, activeTestMessageId) {
+    if (activeTestMessageId.isBlank()) null
+    else messages.firstOrNull { it.externalMessageId == activeTestMessageId }
+  }
+  val activeDeliveryStatus = matchedTestLog?.deliveryStatus?.takeIf { it.isNotBlank() }
+    ?: lastTestDispatch?.deliveryStatus?.takeIf { it.isNotBlank() }
+    ?: config.lastTestDeliveryStatus.takeIf { it.isNotBlank() }
+    ?: "NOT_SENT"
+  val activeTestError = integrationError?.takeIf { it.isNotBlank() }
+    ?: matchedTestLog?.errorMessage?.takeIf { it.isNotBlank() }
+    ?: lastTestDispatch?.errorMessage?.takeIf { it.isNotBlank() }
+    ?: config.lastTestError.takeIf { it.isNotBlank() }
+    ?: ""
+  val hasRealDeliveredOrSent = activeDeliveryStatus in setOf("SENT", "DELIVERED", "READ") || deliveredOrSent > 0
+  val overallConnectionLabel = when {
+    config.mode != "LIVE" && integrationHealth?.providerMode != "LIVE" -> "MOCK_MODE (Configure Meta secrets on Cloud Run)"
+    !webhookVerified && webhookStatus != "CONNECTED" -> "AWAITING_WEBHOOK_VERIFICATION"
+    !hasRealDeliveredOrSent -> "WEBHOOK_VERIFIED • SEND TEST TO COMPLETE"
+    else -> "CONNECTED"
+  }
 
   LazyColumn(
     contentPadding = PaddingValues(16.dp),
@@ -134,8 +165,13 @@ fun WhatsappSettingsScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
       ) {
-        Text("Settings & Integration Health", style = MaterialTheme.typography.headlineSmall)
-        MockModeBanner(config = config)
+        Text(
+          text = if (isAdmin) "WhatsApp Integration & Settings" else "My Profile & Settings",
+          style = MaterialTheme.typography.headlineSmall,
+        )
+        if (isAdmin) {
+          MockModeBanner(config = config)
+        }
       }
     }
 
@@ -282,58 +318,82 @@ fun WhatsappSettingsScreen(
       }
     }
 
-    // Integration Health Dashboard (Module 10) & WhatsApp Settings
-    item {
-      Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = MaterialTheme.shapes.large,
-        modifier = Modifier
-          .widthIn(max = 760.dp)
-          .fillMaxWidth()
-          .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large),
-      ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.HealthAndSafety, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.width(8.dp))
-            Text("Integration Health Dashboard", style = MaterialTheme.typography.titleMedium)
-          }
+    // Integration Health Dashboard & WhatsApp Cloud API Console (Admin-only)
+    if (isAdmin) {
+      item {
+        Card(
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          shape = MaterialTheme.shapes.large,
+          modifier = Modifier
+            .widthIn(max = 760.dp)
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large),
+        ) {
+          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(Icons.Default.HealthAndSafety, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+              Spacer(Modifier.width(8.dp))
+              Text("WhatsApp Cloud API Integration", style = MaterialTheme.typography.titleMedium)
+            }
 
-          StatusRow("Firebase Connection", firebaseStatus)
-          StatusRow("WhatsApp Connection", "${config.mode} • $waConnStatus")
-          StatusRow("Meta Webhook Status", webhookStatus)
-          StatusRow("Last Webhook Received", lastWebhookText)
-          StatusRow("ASR Service (Speech-to-Text V2)", asrStatus)
-          StatusRow("Gemini AI Service", geminiStatus)
-          StatusRow("Last Successful WhatsApp Msg", lastSuccessText)
-          StatusRow("Failed Message Count", failedCount.toString(), highlightDanger = failedCount > 0)
-          StatusRow(
-            "Message Delivery Summary",
-            "$totalLogs logged • $deliveredOrSent live • $mockQueued mock • ${failedLogs.size} failed",
-          )
-
-          if (integrationHealth?.asrHealth?.details?.isNotBlank() == true) {
-            Text("ASR: ${integrationHealth.asrHealth.details}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-          }
-          if (integrationHealth?.geminiHealth?.details?.isNotBlank() == true) {
-            Text("Gemini: ${integrationHealth.geminiHealth.details}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-          }
-          if (config.healthCheckSummary.isNotBlank()) {
-            Text(
-              text = config.healthCheckSummary,
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            StatusRow("Connection Status", overallConnectionLabel, modifier = Modifier.testTag("wa_connection_status"))
+            StatusRow("Firebase Connection", firebaseStatus)
+            StatusRow("Backend Provider Status", "${integrationHealth?.providerMode ?: config.mode} • $waConnStatus")
+            StatusRow("Meta Webhook Status", webhookStatus)
+            StatusRow("Last Webhook Received", lastWebhookText, modifier = Modifier.testTag("wa_last_webhook_received"))
+            StatusRow("Last Message ID", activeTestMessageId.ifBlank { "None yet" }, modifier = Modifier.testTag("wa_test_message_id"))
+            StatusRow(
+              "Test Delivery Status",
+              activeDeliveryStatus,
+              highlightDanger = activeDeliveryStatus.startsWith("FAILED"),
+              modifier = Modifier.testTag("wa_test_delivery_status"),
             )
-          }
+            StatusRow("ASR Service (Speech-to-Text V2)", asrStatus)
+            StatusRow("Gemini AI Service", geminiStatus)
+            StatusRow("Last Successful WhatsApp Msg", lastSuccessText)
+            StatusRow("Failed Message Count", failedCount.toString(), highlightDanger = failedCount > 0)
+            StatusRow(
+              "Message Delivery Summary",
+              "$totalLogs logged • $deliveredOrSent live • $mockQueued mock • ${failedLogs.size} failed",
+            )
 
-          HorizontalDivider()
-          Text("Meta Approved Templates Required", style = MaterialTheme.typography.titleSmall)
-          StatusRow("task_assignment", config.templateTaskAssignedStatus)
-          StatusRow("task_reminder", config.templateReminderStatus)
-          StatusRow("overdue_task", config.templateOverdueTaskStatus)
-          StatusRow("completion_acknowledgement", config.templateCompletionStatus)
+            if (activeTestError.isNotBlank()) {
+              Surface(
+                color = StatusDangerContainer,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth().testTag("wa_integration_error"),
+              ) {
+                Text(
+                  text = "Error: $activeTestError",
+                  color = StatusDanger,
+                  style = MaterialTheme.typography.bodySmall,
+                  modifier = Modifier.padding(12.dp),
+                )
+              }
+            }
 
-          if (profile.roleEnum == UserRole.ADMIN) {
+            if (integrationHealth?.asrHealth?.details?.isNotBlank() == true) {
+              Text("ASR: ${integrationHealth.asrHealth.details}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (integrationHealth?.geminiHealth?.details?.isNotBlank() == true) {
+              Text("Gemini: ${integrationHealth.geminiHealth.details}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (config.healthCheckSummary.isNotBlank()) {
+              Text(
+                text = config.healthCheckSummary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+
+            HorizontalDivider()
+            Text("Meta Approved Templates", style = MaterialTheme.typography.titleSmall)
+            StatusRow("hello_world (Initial Test)", "PRE_APPROVED")
+            StatusRow("task_assignment", config.templateTaskAssignedStatus)
+            StatusRow("task_reminder", config.templateReminderStatus)
+            StatusRow("overdue_task", config.templateOverdueTaskStatus)
+            StatusRow("completion_acknowledgement", config.templateCompletionStatus)
+
             HorizontalDivider()
             Row(verticalAlignment = Alignment.CenterVertically) {
               Icon(Icons.Default.Settings, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
@@ -390,15 +450,16 @@ fun WhatsappSettingsScreen(
             }
 
             HorizontalDivider()
-            Text("Send Integration Test Dispatch", style = MaterialTheme.typography.titleSmall)
+            Text("Send Test WhatsApp Message (hello_world)", style = MaterialTheme.typography.titleSmall)
             OutlinedTextField(
               value = testRecipientPhone,
               onValueChange = { testRecipientPhone = it },
-              label = { Text("Test Recipient WhatsApp E.164 (+91...)") },
+              label = { Text("Test Recipient Number (+91...)") },
+              supportingText = { Text("Must be added to Meta WhatsApp API Test Phone Recipients during sandbox testing") },
               singleLine = true,
-              modifier = Modifier.fillMaxWidth(),
+              modifier = Modifier.fillMaxWidth().testTag("test_recipient_input"),
             )
-            OutlinedButton(
+            Button(
               onClick = { onSendTestMessage(backendUrl, testRecipientPhone) },
               enabled = !isBusy && backendUrl.isNotBlank() && testRecipientPhone.isNotBlank(),
               modifier = Modifier.fillMaxWidth().height(48.dp).testTag("send_wa_test_button"),
@@ -406,92 +467,92 @@ fun WhatsappSettingsScreen(
           }
         }
       }
-    }
 
-    // Message & Failed Message Logs
-    item {
-      Text(
-        text = "WhatsApp Dispatch & Webhook Logs (${messages.size})",
-        style = MaterialTheme.typography.titleMedium,
-        modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
-      )
-    }
-
-    if (messages.isEmpty()) {
+      // Message & Failed Message Logs (Admin-only)
       item {
-        Box(modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
-          EmptyStateCard(
-            title = "No WhatsApp message logs yet",
-            subtitle = "Assigning tasks, receiving employee voice/text commands, or sending reminders logs entries here.",
-            showIllustration = false,
-          )
-        }
+        Text(
+          text = "WhatsApp Dispatch & Webhook Logs (${messages.size})",
+          style = MaterialTheme.typography.titleMedium,
+          modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
+        )
       }
-    } else {
-      items(messages.take(25), key = { it.id }) { log ->
-        val isFailed = log.deliveryStatus.startsWith("FAILED") || log.deliveryStatus.startsWith("REJECTED")
-        Card(
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-          shape = MaterialTheme.shapes.medium,
-          modifier = Modifier
-            .widthIn(max = 760.dp)
-            .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium),
-        ) {
-          Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-              modifier = Modifier.fillMaxWidth(),
-            ) {
-              Text(
-                text = "${log.direction} • ${log.taskCode.ifBlank { "SYSTEM" }} • ${log.recipientName}",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.weight(1f),
-              )
-              Spacer(Modifier.width(8.dp))
-              Surface(
-                color = if (isFailed) StatusDangerContainer else StatusWarningContainer,
-                shape = MaterialTheme.shapes.extraSmall,
+
+      if (messages.isEmpty()) {
+        item {
+          Box(modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
+            EmptyStateCard(
+              title = "No WhatsApp message logs yet",
+              subtitle = "Sending a test message, assigning tasks, or receiving employee replies logs entries here.",
+              showIllustration = false,
+            )
+          }
+        }
+      } else {
+        items(messages.take(25), key = { it.id }) { log ->
+          val isFailed = log.deliveryStatus.startsWith("FAILED") || log.deliveryStatus.startsWith("REJECTED")
+          Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier
+              .widthIn(max = 760.dp)
+              .fillMaxWidth()
+              .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium),
+          ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Row(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
               ) {
                 Text(
-                  text = "${log.mode} • ${log.deliveryStatus}",
-                  color = if (isFailed) StatusDanger else StatusWarning,
-                  style = MaterialTheme.typography.labelSmall,
-                  fontWeight = FontWeight.Bold,
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                  text = "${log.direction} • ${log.taskCode.ifBlank { "SYSTEM" }} • ${log.recipientName}",
+                  style = MaterialTheme.typography.labelLarge,
+                  color = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.weight(1f),
                 )
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                  color = if (isFailed) StatusDangerContainer else StatusWarningContainer,
+                  shape = MaterialTheme.shapes.extraSmall,
+                ) {
+                  Text(
+                    text = "${log.mode} • ${log.deliveryStatus}",
+                    color = if (isFailed) StatusDanger else StatusWarning,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                  )
+                }
               }
-            }
-            Text(
-              text = "Phone: ${log.recipientPhoneE164.ifBlank { "—" }} • Template: ${log.templateName}" +
-                (if (log.withinCustomerWindow) " • Inside 24h Window" else "") +
-                (if (log.aiIntent.isNotBlank()) " • AI Intent: ${log.aiIntent}" else ""),
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (log.externalMessageId.isNotBlank()) {
               Text(
-                text = "Message ID: ${log.externalMessageId}",
-                style = MaterialTheme.typography.labelSmall,
+                text = "Phone: ${log.recipientPhoneE164.ifBlank { "—" }} • Template: ${log.templateName}" +
+                  (if (log.withinCustomerWindow) " • Inside 24h Window" else "") +
+                  (if (log.aiIntent.isNotBlank()) " • AI Intent: ${log.aiIntent}" else ""),
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
-            }
-            if (log.transcription.isNotBlank()) {
-              Text(
-                text = "Voice Transcript: \"${log.transcription}\"",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-              )
-            }
-            Text(log.messageBody, style = MaterialTheme.typography.bodySmall)
-            if (log.errorMessage.isNotBlank()) {
-              Text(
-                text = log.errorMessage,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (isFailed) StatusDanger else StatusWarning,
-              )
+              if (log.externalMessageId.isNotBlank()) {
+                Text(
+                  text = "Message ID: ${log.externalMessageId}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              if (log.transcription.isNotBlank()) {
+                Text(
+                  text = "Voice Transcript: \"${log.transcription}\"",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+              }
+              Text(log.messageBody, style = MaterialTheme.typography.bodySmall)
+              if (log.errorMessage.isNotBlank()) {
+                Text(
+                  text = log.errorMessage,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = if (isFailed) StatusDanger else StatusWarning,
+                )
+              }
             }
           }
         }
@@ -505,16 +566,17 @@ private fun StatusRow(
   label: String,
   value: String,
   highlightDanger: Boolean = false,
+  modifier: Modifier = Modifier,
 ) {
   Row(
     horizontalArrangement = Arrangement.SpaceBetween,
-    modifier = Modifier.fillMaxWidth(),
+    modifier = modifier.fillMaxWidth(),
   ) {
     Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Spacer(Modifier.width(12.dp))
     val valueColor = when {
       highlightDanger -> StatusDanger
-      value.contains("CONNECTED", true) || value.contains("ACTIVE", true) -> StatusSuccess
+      value == "CONNECTED" || value.contains("ACTIVE", true) || value in setOf("SENT", "DELIVERED", "READ") -> StatusSuccess
       else -> MaterialTheme.colorScheme.onSurface
     }
     Text(value, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = valueColor)

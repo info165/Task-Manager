@@ -42,7 +42,7 @@ const DEFAULT_DATABASE_ID =
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const port = Number.parseInt(env.PORT || "8080", 10) || 8080;
   const nodeEnv = env.NODE_ENV || "development";
-  const googleCloudProject = (env.GOOGLE_CLOUD_PROJECT || "cm141125").trim();
+  const googleCloudProject = (env.GOOGLE_CLOUD_PROJECT || "task-manager-516610").trim();
   const firestoreDatabaseId = (
     env.FIRESTORE_DATABASE_ID || DEFAULT_DATABASE_ID
   ).trim();

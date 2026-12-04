@@ -6,11 +6,11 @@
   "type": "commonjs",
   "main": "dist/server.js",
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.build.json",
     "start": "node dist/server.js",
     "dev": "tsx watch src/server.ts",
     "typecheck": "tsc --noEmit",
-    "test": "npm run build && node --test --test-concurrency=1 dist/tests/*.test.js"
+    "test": "tsc -p tsconfig.json && node --test --test-concurrency=1 dist/tests/*.test.js"
   },
   "engines": {
     "node": ">=20.0.0"

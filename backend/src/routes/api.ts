@@ -52,6 +52,13 @@ const testMessageSchema = z.object({
     .string()
     .regex(/^FS-\d{4}-\d{5}$/)
     .optional(),
+  templateName: z.enum(["hello_world", "task_assignment"]).optional(),
+  languageCode: z.string().min(2).max(20).optional(),
+});
+
+const sendTaskSchema = z.object({
+  taskId: z.string().regex(SAFE_DOC_ID_REGEX),
+  assignmentIds: z.array(z.string().regex(SAFE_DOC_ID_REGEX)).max(50).optional(),
 });
 
 const routingRecommendSchema = z.object({
@@ -188,7 +195,7 @@ export function createApiRouter(
 
   /**
    * POST /api/integrations/whatsapp/test
-   * Admin-only connectivity test dispatch.
+   * Admin-only connectivity test dispatch (preserves existing endpoint).
    */
   router.post(
     "/integrations/whatsapp/test",
@@ -215,11 +222,186 @@ export function createApiRouter(
           toPhoneE164: normalized,
           actorUid: req.authContext!.uid,
           taskCode: parsed.data.taskCode,
+          templateName: parsed.data.templateName || "hello_world",
+          languageCode: parsed.data.languageCode,
         });
-        res.json(result);
+        res.json({
+          ...result,
+          messageId: result.externalMessageId,
+        });
       } catch (err) {
         res.status(500).json({
           error: err instanceof Error ? err.message : "Test message failed.",
+        });
+      }
+    }
+  );
+
+  /**
+   * POST /api/whatsapp/test-send
+   * Admin-only live Meta Cloud API test using approved hello_world template.
+   * Never simulates successful delivery when LIVE credentials are missing or Graph API fails.
+   */
+  router.post(
+    "/whatsapp/test-send",
+    requireRole("ADMIN"),
+    async (req: Request, res: Response) => {
+      const parsed = testMessageSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res
+          .status(400)
+          .json({ error: "Invalid test message request.", details: parsed.error.issues });
+        return;
+      }
+
+      const normalized = normalizePhoneToE164(parsed.data.toPhoneE164);
+      if (!normalized) {
+        res
+          .status(400)
+          .json({ error: "Phone number must be valid E.164 format (e.g. +919876543210)." });
+        return;
+      }
+
+      if (provider.mode !== "LIVE") {
+        res.status(503).json({
+          ok: false,
+          mode: provider.mode,
+          deliveryStatus: "FAILED_CONFIG",
+          messageId: "",
+          externalMessageId: "",
+          error:
+            "WhatsApp Cloud API is not configured in LIVE mode. Set META_WHATSAPP_ACCESS_TOKEN, META_WHATSAPP_PHONE_NUMBER_ID, META_APP_SECRET, and META_WEBHOOK_VERIFY_TOKEN via Secret Manager.",
+        });
+        return;
+      }
+
+      try {
+        const result = await service.sendTestMessage({
+          toPhoneE164: normalized,
+          actorUid: req.authContext!.uid,
+          taskCode: parsed.data.taskCode,
+          templateName: parsed.data.templateName || "hello_world",
+          languageCode: parsed.data.languageCode || "en_US",
+        });
+
+        if (result.deliveryStatus !== "SENT" || !result.externalMessageId) {
+          res.status(502).json({
+            ok: false,
+            mode: result.mode,
+            deliveryStatus: result.deliveryStatus,
+            messageId: result.externalMessageId,
+            externalMessageId: result.externalMessageId,
+            templateName: result.templateName,
+            toPhoneE164: result.toPhoneE164,
+            error:
+              result.errorMessage ||
+              "Meta Graph API failed to accept the WhatsApp test message.",
+          });
+          return;
+        }
+
+        res.status(200).json({
+          ok: true,
+          mode: result.mode,
+          deliveryStatus: result.deliveryStatus,
+          messageId: result.externalMessageId,
+          externalMessageId: result.externalMessageId,
+          templateName: result.templateName,
+          toPhoneE164: result.toPhoneE164,
+          errorMessage: "",
+        });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: err instanceof Error ? err.message : "Test message failed.",
+        });
+      }
+    }
+  );
+
+  /**
+   * POST /api/whatsapp/send-task
+   * Dispatches real WhatsApp task_assignment messages for a Firestore task via Meta Graph API.
+   * Never simulates successful delivery.
+   */
+  router.post(
+    "/whatsapp/send-task",
+    requireRole("ADMIN", "MANAGER"),
+    async (req: Request, res: Response) => {
+      const parsed = sendTaskSchema.safeParse(req.body || {});
+      if (!parsed.success) {
+        res.status(400).json({
+          error: "Invalid request payload. Expected taskId.",
+          details: parsed.error.issues,
+        });
+        return;
+      }
+
+      if (provider.mode !== "LIVE") {
+        res.status(503).json({
+          ok: false,
+          mode: provider.mode,
+          error:
+            "WhatsApp Cloud API is not configured in LIVE mode on Cloud Run.",
+        });
+        return;
+      }
+
+      const { taskId, assignmentIds } = parsed.data;
+      const actor = req.authContext!;
+      const taskSnap = await firebase.db.collection("tasks").doc(taskId).get();
+      if (!taskSnap.exists) {
+        res.status(404).json({ error: "Task not found." });
+        return;
+      }
+      const task = taskSnap.data() as TaskDoc;
+      if (
+        actor.role !== "ADMIN" &&
+        task.createdBy !== actor.uid &&
+        !task.managerUids?.includes(actor.uid)
+      ) {
+        res.status(403).json({ error: "You do not manage this task." });
+        return;
+      }
+
+      try {
+        const results = await service.sendWhatsAppTaskAssignment({
+          taskId,
+          actorUid: actor.uid,
+          assignmentIds,
+        });
+        const messageIds = results
+          .map((r) => r.externalMessageId)
+          .filter((id) => Boolean(id));
+        const allFailed =
+          results.length > 0 &&
+          results.every((r) => r.deliveryStatus.startsWith("FAILED"));
+
+        if (allFailed) {
+          res.status(502).json({
+            ok: false,
+            taskId,
+            results,
+            messageIds,
+            error:
+              results
+                .map((r) => r.errorMessage)
+                .filter(Boolean)
+                .join("; ") || "Meta Graph API delivery failed.",
+          });
+          return;
+        }
+
+        res.status(200).json({
+          ok: true,
+          taskId,
+          results,
+          messageIds,
+        });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: err instanceof Error ? err.message : "Failed to send task message.",
         });
       }
     }

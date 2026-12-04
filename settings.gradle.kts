@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Funscholar Task Manager"
+rootProject.name = "Task Manager"
 
 include(":app")

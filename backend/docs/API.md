@@ -46,6 +46,16 @@ All `/api/*` routes require `Authorization: Bearer <FirebaseAuthIdToken>`.
 - Roles: `ADMIN`, `MANAGER`
 - Returns provider mode (`MOCK` or `LIVE`), credential readiness booleans (never values), and when `LIVE`, verifies connectivity with Meta Graph API `GET /{phone_number_id}`. Updates `systemSettings/whatsappConfig`.
 
+### `POST /api/whatsapp/test-send`
+- Roles: `ADMIN`
+- Body: `{ "toPhoneE164": "+919876543210", "templateName": "hello_world", "languageCode": "en_US" }`
+- Sends a real Meta Graph API message using the pre-approved `hello_world` template (never simulates delivery). Returns HTTP `503` if `LIVE` credentials are missing, `502` on Meta Graph API errors, or `200` with `{ ok: true, messageId, deliveryStatus }`.
+
+### `POST /api/whatsapp/send-task`
+- Roles: `ADMIN` or Manager managing `taskId`
+- Body: `{ "taskId": "FS-2026-00001", "assignmentIds": ["FS-2026-00001_uid"] }`
+- Dispatches real `task_assignment` WhatsApp Cloud API messages for the task (never simulates delivery) and returns `messageIds` and per-assignee `results`.
+
 ### `POST /api/integrations/whatsapp/test`
 - Roles: `ADMIN`
 - Body: `{ "toPhoneE164": "+919876543210", "taskCode": "FS-2026-00000" }`

@@ -8,6 +8,7 @@ import com.example.model.ServiceHealthNode
 import com.example.model.TaskPriority
 import com.example.model.VoiceTaskDraftResult
 import com.example.model.VoiceTaskExtraction
+import com.example.model.WhatsappTestDispatchResult
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -381,14 +382,16 @@ class BackendWhatsAppClient(
     backendUrl: String,
     idToken: String,
     toPhoneE164: String,
-  ): Result<String> = withContext(Dispatchers.IO) {
+  ): Result<WhatsappTestDispatchResult> = withContext(Dispatchers.IO) {
     runCatching {
       val base = normalizeBaseUrl(backendUrl)
       val payload = JSONObject().apply {
         put("toPhoneE164", toPhoneE164)
+        put("templateName", "hello_world")
+        put("languageCode", "en_US")
       }
       val req = Request.Builder()
-        .url("$base/api/integrations/whatsapp/test")
+        .url("$base/api/whatsapp/test-send")
         .post(payload.toString().toRequestBody(jsonMedia))
         .header("Authorization", "Bearer $idToken")
         .build()
@@ -398,10 +401,16 @@ class BackendWhatsAppClient(
           throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
         }
         val json = JSONObject(rawBody)
-        val mode = json.optString("mode", "MOCK")
-        val status = json.optString("deliveryStatus", "QUEUED")
-        val err = json.optString("errorMessage", "")
-        if (err.isNotBlank()) "$mode ($status): $err" else "Test dispatched ($mode • $status)."
+        val msgId = json.optString("messageId", json.optString("externalMessageId", ""))
+        WhatsappTestDispatchResult(
+          ok = json.optBoolean("ok", msgId.isNotBlank()),
+          mode = json.optString("mode", "LIVE"),
+          deliveryStatus = json.optString("deliveryStatus", "SENT"),
+          messageId = msgId,
+          recipientPhoneE164 = json.optString("toPhoneE164", toPhoneE164),
+          templateName = json.optString("templateName", "hello_world"),
+          errorMessage = json.optString("errorMessage", ""),
+        )
       }
     }
   }
@@ -430,6 +439,7 @@ class BackendWhatsAppClient(
         json.optString("status", "UNKNOWN"),
       ),
       webhookStatus = json.optString("webhookStatus", "NOT_CONFIGURED"),
+      webhookVerified = json.optBoolean("webhookVerified", false),
       lastWebhookReceivedAt = json.optNullableString("lastWebhookReceivedAt"),
       lastSuccessfulMessageAt = json.optNullableString("lastSuccessfulMessageAt"),
       failedMessageCount = json.optInt("failedMessageCount", 0),

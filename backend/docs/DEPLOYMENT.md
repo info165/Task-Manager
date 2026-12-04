@@ -2,7 +2,7 @@
 
 ## 1. Prerequisites
 
-- Google Cloud project: `cm141125`
+- Google Cloud project: `task-manager-516610`
 - Enabled APIs:
   ```bash
   gcloud services enable \
@@ -11,14 +11,14 @@
     secretmanager.googleapis.com \
     cloudscheduler.googleapis.com \
     firestore.googleapis.com \
-    --project=cm141125
+    --project=task-manager-516610
   ```
 - Secrets populated in Secret Manager (see `./ENVIRONMENT.md`).
 
 ## 2. Create Dedicated Service Account
 
 ```bash
-export PROJECT_ID="cm141125"
+export PROJECT_ID="task-manager-516610"
 export REGION="asia-south1"
 export SA_NAME="funscholar-wa-backend"
 export SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
@@ -43,7 +43,7 @@ gcloud projects add-iam-policy-binding "$PROJECT_ID" \
 
 ## 3. Deploy to Google Cloud Run
 
-Run from `/backend`:
+Upload or extract the `backend/` folder into Cloud Shell first, `cd` into it, and verify `Dockerfile` is present (`ls -la Dockerfile package.json`). Deploying from `~` or the Android project root triggers Buildpacks and will fail; when run inside `backend/`, Cloud Run prints `Building using Dockerfile`.
 
 ```bash
 gcloud run deploy funscholar-whatsapp-backend \
