@@ -76,6 +76,7 @@ import com.example.model.TaskAssignment
 import com.example.model.TaskItem
 import com.example.model.TaskStatus
 import com.example.model.Team
+import com.example.model.TenantRole
 import com.example.model.UserProfile
 import com.example.model.UserRole
 import com.example.model.WhatsappConfig
@@ -117,6 +118,8 @@ fun AdminDashboardScreen(
   onProcessVoiceInput: (audioFile: File?, transcriptOverride: String, languageCode: String) -> Unit = { _, _, _ -> },
   onClearVoiceError: () -> Unit = {},
   onOpenRoutingRules: () -> Unit = {},
+  organizationName: String = "",
+  tenantRole: TenantRole? = null,
   modifier: Modifier = Modifier,
 ) {
   val awaitingApproval = assignments.filter { it.statusEnum == TaskStatus.COMPLETION_SUBMITTED }
@@ -142,12 +145,10 @@ fun AdminDashboardScreen(
               style = MaterialTheme.typography.headlineSmall,
               color = MaterialTheme.colorScheme.onBackground,
             )
+            val orgPrefix = organizationName.ifBlank { "Organization" }
+            val roleLabel = tenantRole?.label ?: effectiveRole.label
             Text(
-              text = if (effectiveRole == UserRole.ADMIN) {
-                "Organization Command Center • ${profile.department}"
-              } else {
-                "Team Operations Overview • ${profile.department}"
-              },
+              text = "$orgPrefix • $roleLabel • ${profile.department}",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

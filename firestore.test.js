@@ -7,19 +7,29 @@ const { test, before, after, beforeEach } = require("node:test");
 const fs = require("node:fs");
 
 let testEnv;
-const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
-const ADMIN_UID = "admin_funscholar";
-const ADMIN_EMAIL = "info@funscholar.com";
-const MANAGER_UID = "manager_101";
-const EMP_A_UID = "emp_201";
-const EMP_B_UID = "emp_202";
+const PROJECT_ID = process.env.GCP_PROJECT || "task-manager-516610";
+const BOOT_ADMIN_UID = "admin_funscholar";
+const BOOT_ADMIN_EMAIL = "info@funscholar.com";
+
+const ORG_A_ID = "org_acme_alpha";
+const ORG_B_ID = "org_beta_corp";
+
+const FOUNDER_A_UID = "uid_founder_a";
+const FOUNDER_A_EMAIL = "founder@acme.test";
+const MGR_A_UID = "uid_mgr_a";
+const MGR_A_EMAIL = "mgr@acme.test";
+const EMP_A_UID = "uid_emp_a";
+const EMP_A_EMAIL = "empa@acme.test";
+
+const FOUNDER_B_UID = "uid_founder_b";
+const FOUNDER_B_EMAIL = "founder@beta.test";
 
 const [emulatorHost, emulatorPortStr] = (
   process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
 ).split(":");
 const emulatorPort = parseInt(emulatorPortStr, 10);
 
-function nowPast(msAgo = 1000) {
+function nowPast(msAgo = 2000) {
   return new Date(Date.now() - msAgo);
 }
 
@@ -27,47 +37,182 @@ function nowFuture(msAhead = 86400000) {
   return new Date(Date.now() + msAhead);
 }
 
-function adminContext() {
-  return testEnv.authenticatedContext(ADMIN_UID, {
-    email: ADMIN_EMAIL,
+function bootAdminContext() {
+  return testEnv.authenticatedContext(BOOT_ADMIN_UID, {
+    email: BOOT_ADMIN_EMAIL,
     email_verified: true,
   });
 }
 
-function userPayload(uid, role, managerId = "", managerUids = []) {
+function verifiedContext(uid, email) {
+  return testEnv.authenticatedContext(uid, {
+    email,
+    email_verified: true,
+  });
+}
+
+function baseUserPayload(uid, email, role = "EMPLOYEE", tenantRole = "EMPLOYEE", opts = {}) {
   const ts = nowPast(5000);
   return {
     userId: uid,
-    name: `User ${uid}`,
-    email: `${uid}@funscholar.com`,
+    name: opts.name || `User ${uid}`,
+    email,
     mobileNumber: "+919876543210",
     whatsappNumber: "+919876543210",
-    department: "Operations",
+    accountStatus: "ACTIVE",
+    activeOrganizationId: opts.activeOrganizationId || "",
+    organizationIds: opts.organizationIds || [],
+    isPlatformSuperAdmin: false,
+    department: opts.department || "Operations",
     role,
-    reportingManagerId: managerId,
-    reportingManagerName: managerId ? "Manager One" : "",
-    managerUids,
+    tenantRole,
+    reportingManagerId: opts.reportingManagerId || "",
+    reportingManagerName: opts.reportingManagerName || "",
+    managerUids: opts.managerUids || [],
     teamIds: [],
     active: true,
     notificationsEnabled: true,
-    createdBy: ADMIN_UID,
+    createdBy: opts.createdBy || uid,
     createdAt: ts,
     updatedAt: ts,
   };
 }
 
-async function seedUsers() {
-  await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    const db = ctx.firestore();
-    await db.collection("users").doc(ADMIN_UID).set(userPayload(ADMIN_UID, "ADMIN"));
-    await db.collection("users").doc(MANAGER_UID).set(userPayload(MANAGER_UID, "MANAGER"));
-    await db.collection("users").doc(EMP_A_UID).set(
-      userPayload(EMP_A_UID, "EMPLOYEE", MANAGER_UID, [MANAGER_UID])
-    );
-    await db.collection("users").doc(EMP_B_UID).set(
-      userPayload(EMP_B_UID, "EMPLOYEE", MANAGER_UID, [MANAGER_UID])
-    );
+async function createOrgViaBatch(db, uid, email, orgId, orgName) {
+  const ts = nowPast(3000);
+  const memId = `${orgId}_${uid}`;
+
+  // Step 1: Atomic core org + owner membership + user activeOrganizationId link (3 docs)
+  const coreBatch = db.batch();
+  coreBatch.set(db.collection("organizations").doc(orgId), {
+    organizationId: orgId,
+    name: orgName,
+    slug: orgId,
+    planTier: "FREE",
+    status: "ACTIVE",
+    ownerUserId: uid,
+    bootstrapped: false,
+    defaultDepartments: ["Management", "Operations", "Engineering"],
+    createdBy: uid,
+    createdAt: ts,
+    updatedAt: ts,
   });
+
+  coreBatch.set(db.collection("organizationMemberships").doc(memId), {
+    membershipId: memId,
+    organizationId: orgId,
+    organizationName: orgName,
+    userId: uid,
+    email: email.toLowerCase(),
+    displayName: `Owner ${uid}`,
+    role: "ORGANIZATION_OWNER",
+    departmentId: "dept_management",
+    department: "Management",
+    reportingManagerId: "",
+    reportingManagerName: "",
+    managerUids: [],
+    active: true,
+    invitedBy: uid,
+    joinedAt: ts,
+    createdAt: ts,
+    updatedAt: ts,
+  });
+
+  coreBatch.update(db.collection("users").doc(uid), {
+    activeOrganizationId: orgId,
+    organizationIds: [orgId],
+    updatedAt: nowPast(1000),
+  });
+
+  await coreBatch.commit();
+
+  // Step 2: Workspace subcollections & FREE subscription created as verified Organization Owner
+  const workspaceBatch = db.batch();
+  workspaceBatch.set(db.collection("organizations").doc(orgId).collection("members").doc(uid), {
+    userId: uid,
+    organizationId: orgId,
+    email: email.toLowerCase(),
+    displayName: `Owner ${uid}`,
+    role: "ORGANIZATION_OWNER",
+    departmentId: "dept_management",
+    department: "Management",
+    reportingManagerId: "",
+    reportingManagerName: "",
+    managerUids: [],
+    active: true,
+    createdBy: uid,
+    createdAt: ts,
+    updatedAt: ts,
+  });
+
+  workspaceBatch.set(db.collection("organizations").doc(orgId).collection("employees").doc(uid), {
+    employeeId: uid,
+    organizationId: orgId,
+    userId: uid,
+    fullName: `Owner ${uid}`,
+    email: email.toLowerCase(),
+    mobileNumber: "+919876543210",
+    whatsappNumber: "+919876543210",
+    departmentId: "dept_management",
+    department: "Management",
+    designation: "Organization Owner",
+    skills: [],
+    role: "ADMIN",
+    tenantRole: "ORGANIZATION_OWNER",
+    reportingManagerId: "",
+    reportingManagerName: "",
+    managerUids: [],
+    teamIds: [],
+    active: true,
+    availabilityStatus: "AVAILABLE",
+    currentOpenTaskCount: 0,
+    preferredLanguage: "en-IN",
+    whatsappNotificationConsent: true,
+    createdBy: uid,
+    createdAt: ts,
+    updatedAt: ts,
+  });
+
+  workspaceBatch.set(db.collection("subscriptions").doc(orgId), {
+    subscriptionId: orgId,
+    organizationId: orgId,
+    planTier: "FREE",
+    status: "ACTIVE",
+    maxEmployees: 50,
+    whatsappEnabled: true,
+    voiceAiEnabled: true,
+    updatedAt: ts,
+  });
+
+  workspaceBatch.set(db.collection("organizations").doc(orgId).collection("departments").doc("dept_operations"), {
+    departmentId: "dept_operations",
+    organizationId: orgId,
+    name: "Operations",
+    active: true,
+    createdBy: uid,
+    createdAt: ts,
+    updatedAt: ts,
+  });
+
+  workspaceBatch.set(db.collection("organizations").doc(orgId).collection("whatsappConnections").doc("default"), {
+    connectionId: "default",
+    organizationId: orgId,
+    mode: "MOCK_MODE",
+    connectionStatus: "MOCK_MODE_DISCONNECTED",
+    autoSendOnTaskAssign: true,
+    updatedBy: uid,
+    updatedAt: ts,
+  });
+
+  workspaceBatch.set(db.collection("organizations").doc(orgId).collection("settings").doc("departments"), {
+    settingType: "DEPARTMENTS",
+    organizationId: orgId,
+    departments: ["Management", "Operations", "Engineering"],
+    updatedBy: uid,
+    updatedAt: ts,
+  });
+
+  return workspaceBatch.commit();
 }
 
 before(async () => {
@@ -90,86 +235,351 @@ beforeEach(async () => {
   if (testEnv) await testEnv.clearFirestore();
 });
 
-test("Unauthenticated users cannot read or write any collection", async () => {
+test("Unauthenticated users cannot access top-level or organization-scoped collections", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
-  await assertFails(unauthDb.collection("tasks").get());
-  await assertFails(unauthDb.collection("users").doc(EMP_A_UID).get());
+  await assertFails(unauthDb.collection("users").doc(FOUNDER_A_UID).get());
+  await assertFails(unauthDb.collection("organizations").doc(ORG_A_ID).get());
+  await assertFails(unauthDb.collection("organizationMemberships").get());
+  await assertFails(unauthDb.collection("invitations").get());
   await assertFails(
-    unauthDb.collection("tasks").doc("FS-2026-00001").set({
-      taskCode: "FS-2026-00001",
-      title: "Hack",
-    })
+    unauthDb.collection("organizations").doc(ORG_A_ID).collection("tasks").get()
   );
+  await assertFails(
+    unauthDb.collection("organizations").doc(ORG_A_ID).collection("employees").get()
+  );
+  await assertFails(unauthDb.collection("tasks").get());
 });
 
-test("Privilege escalation & email spoofing are blocked on users", async () => {
-  // Spoofed admin email without email_verified=true cannot act as bootstrapped admin
-  const spoofedDb = testEnv
-    .authenticatedContext("spoof_uid", {
-      email: ADMIN_EMAIL,
+test("Self-service user creation, privilege escalation blocking, and atomic organization creation", async () => {
+  const founderADb = verifiedContext(FOUNDER_A_UID, FOUNDER_A_EMAIL).firestore();
+  const spoofBootDb = testEnv
+    .authenticatedContext("spoof_boot", {
+      email: BOOT_ADMIN_EMAIL,
       email_verified: false,
     })
     .firestore();
 
+  // Unverified spoofed info@funscholar.com cannot self-create ADMIN
   await assertFails(
-    spoofedDb.collection("users").doc("spoof_uid").set({
-      ...userPayload("spoof_uid", "ADMIN"),
-      createdBy: "spoof_uid",
-    })
+    spoofBootDb.collection("users").doc("spoof_boot").set(
+      baseUserPayload("spoof_boot", BOOT_ADMIN_EMAIL, "ADMIN", "ORGANIZATION_OWNER")
+    )
   );
 
-  // Regular employee self-registration can only create EMPLOYEE role
-  const empDb = testEnv.authenticatedContext(EMP_A_UID).firestore();
+  // Regular SaaS user cannot self-create with ADMIN role, isPlatformSuperAdmin, or pre-populated orgIds
   await assertFails(
-    empDb.collection("users").doc(EMP_A_UID).set({
-      ...userPayload(EMP_A_UID, "ADMIN"),
-      createdBy: EMP_A_UID,
+    founderADb.collection("users").doc(FOUNDER_A_UID).set(
+      baseUserPayload(FOUNDER_A_UID, FOUNDER_A_EMAIL, "ADMIN", "ORGANIZATION_OWNER")
+    )
+  );
+  await assertFails(
+    founderADb.collection("users").doc(FOUNDER_A_UID).set({
+      ...baseUserPayload(FOUNDER_A_UID, FOUNDER_A_EMAIL),
+      isPlatformSuperAdmin: true,
     })
   );
+  await assertFails(
+    founderADb.collection("users").doc(FOUNDER_A_UID).set(
+      baseUserPayload(FOUNDER_A_UID, FOUNDER_A_EMAIL, "EMPLOYEE", "EMPLOYEE", {
+        activeOrganizationId: ORG_A_ID,
+        organizationIds: [ORG_A_ID],
+      })
+    )
+  );
 
+  // Valid SaaS user profile creation succeeds
   await assertSucceeds(
-    empDb.collection("users").doc(EMP_A_UID).set({
-      ...userPayload(EMP_A_UID, "EMPLOYEE"),
-      createdBy: EMP_A_UID,
-    })
+    founderADb.collection("users").doc(FOUNDER_A_UID).set(
+      baseUserPayload(FOUNDER_A_UID, FOUNDER_A_EMAIL)
+    )
   );
 
-  // Employee cannot escalate own role on update
+  // User cannot escalate own role or switch activeOrganizationId without membership
   await assertFails(
-    empDb.collection("users").doc(EMP_A_UID).update({
+    founderADb.collection("users").doc(FOUNDER_A_UID).update({
       role: "ADMIN",
       updatedAt: nowPast(500),
     })
   );
-
-  // Employee CAN update own WhatsApp number
-  await assertSucceeds(
-    empDb.collection("users").doc(EMP_A_UID).update({
-      whatsappNumber: "+919123456789",
+  await assertFails(
+    founderADb.collection("users").doc(FOUNDER_A_UID).update({
+      activeOrganizationId: ORG_A_ID,
       updatedAt: nowPast(500),
+    })
+  );
+
+  // Non-atomic org create without membership doc MUST fail
+  await assertFails(
+    founderADb.collection("organizations").doc(ORG_A_ID).set({
+      organizationId: ORG_A_ID,
+      name: "Acme Alpha",
+      slug: ORG_A_ID,
+      planTier: "FREE",
+      status: "ACTIVE",
+      ownerUserId: FOUNDER_A_UID,
+      createdBy: FOUNDER_A_UID,
+      createdAt: nowPast(2000),
+      updatedAt: nowPast(2000),
+    })
+  );
+
+  // Non-bootstrapped user CANNOT create org_funscholar even atomically
+  await assertFails(
+    createOrgViaBatch(founderADb, FOUNDER_A_UID, FOUNDER_A_EMAIL, "org_funscholar", "Hijacked")
+  );
+
+  // Atomic organization creation succeeds cleanly
+  await assertSucceeds(
+    createOrgViaBatch(founderADb, FOUNDER_A_UID, FOUNDER_A_EMAIL, ORG_A_ID, "Acme Alpha")
+  );
+
+  // Client cannot forge PRO subscription
+  await assertFails(
+    founderADb.collection("subscriptions").doc("org_fake_pro").set({
+      subscriptionId: "org_fake_pro",
+      organizationId: "org_fake_pro",
+      planTier: "PRO",
+      status: "ACTIVE",
+      maxEmployees: 500,
+      whatsappEnabled: true,
+      voiceAiEnabled: true,
+      updatedAt: nowPast(1000),
     })
   );
 });
 
-test("Admin & Manager role boundaries on tasks, multi-employee assignments, and approvals", async () => {
-  await seedUsers();
-  const adminDb = adminContext().firestore();
-  const managerDb = testEnv.authenticatedContext(MANAGER_UID).firestore();
-  const empADb = testEnv.authenticatedContext(EMP_A_UID).firestore();
-  const empBDb = testEnv.authenticatedContext(EMP_B_UID).firestore();
-  const ts = nowPast(3000);
+test("Invitation creation, email verification check, and atomic acceptance workflow", async () => {
+  const founderADb = verifiedContext(FOUNDER_A_UID, FOUNDER_A_EMAIL).firestore();
+  const empADb = verifiedContext(EMP_A_UID, EMP_A_EMAIL).firestore();
+  const founderBDb = verifiedContext(FOUNDER_B_UID, FOUNDER_B_EMAIL).firestore();
+  const unverifiedEmpDb = testEnv
+    .authenticatedContext("unverified_emp", {
+      email: EMP_A_EMAIL,
+      email_verified: false,
+    })
+    .firestore();
 
-  // Manager creates task FS-2026-00001 assigned to both Emp A and Emp B
   await assertSucceeds(
-    managerDb.collection("tasks").doc("FS-2026-00001").set({
+    founderADb.collection("users").doc(FOUNDER_A_UID).set(
+      baseUserPayload(FOUNDER_A_UID, FOUNDER_A_EMAIL)
+    )
+  );
+  await assertSucceeds(
+    createOrgViaBatch(founderADb, FOUNDER_A_UID, FOUNDER_A_EMAIL, ORG_A_ID, "Acme Alpha")
+  );
+  await assertSucceeds(
+    empADb.collection("users").doc(EMP_A_UID).set(
+      baseUserPayload(EMP_A_UID, EMP_A_EMAIL)
+    )
+  );
+
+  const ts = nowPast(2000);
+  const invId = "inv_empa_1";
+  await assertSucceeds(
+    founderADb.collection("invitations").doc(invId).set({
+      invitationId: invId,
+      organizationId: ORG_A_ID,
+      organizationName: "Acme Alpha",
+      email: EMP_A_EMAIL,
+      name: "Emp Alpha",
+      whatsappNumber: "+919876543211",
+      role: "EMPLOYEE",
+      departmentId: "dept_operations",
+      department: "Operations",
+      status: "PENDING",
+      invitedBy: FOUNDER_A_UID,
+      invitedByName: "Owner A",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Wrong user & unverified email CANNOT read or accept invitation
+  await assertFails(founderBDb.collection("invitations").doc(invId).get());
+  await assertFails(unverifiedEmpDb.collection("invitations").doc(invId).get());
+
+  // Matching verified user CAN query and read their invitation
+  await assertSucceeds(
+    empADb
+      .collection("invitations")
+      .where("email", "==", EMP_A_EMAIL)
+      .where("status", "==", "PENDING")
+      .get()
+  );
+
+  // Atomic invite acceptance creates membership, member, employee, updates invite & user profile
+  const acceptBatch = empADb.batch();
+  const memId = `${ORG_A_ID}_${EMP_A_UID}`;
+  const acceptTs = nowPast(500);
+  acceptBatch.update(empADb.collection("invitations").doc(invId), {
+    status: "ACCEPTED",
+    acceptedByUserId: EMP_A_UID,
+    updatedAt: acceptTs,
+  });
+  acceptBatch.set(empADb.collection("organizationMemberships").doc(memId), {
+    membershipId: memId,
+    organizationId: ORG_A_ID,
+    organizationName: "Acme Alpha",
+    userId: EMP_A_UID,
+    email: EMP_A_EMAIL,
+    displayName: "Emp Alpha",
+    role: "EMPLOYEE",
+    departmentId: "dept_operations",
+    department: "Operations",
+    reportingManagerId: "",
+    reportingManagerName: "",
+    managerUids: [],
+    active: true,
+    invitedBy: FOUNDER_A_UID,
+    invitationId: invId,
+    joinedAt: acceptTs,
+    createdAt: acceptTs,
+    updatedAt: acceptTs,
+  });
+  acceptBatch.set(
+    empADb.collection("organizations").doc(ORG_A_ID).collection("members").doc(EMP_A_UID),
+    {
+      userId: EMP_A_UID,
+      organizationId: ORG_A_ID,
+      email: EMP_A_EMAIL,
+      displayName: "Emp Alpha",
+      role: "EMPLOYEE",
+      departmentId: "dept_operations",
+      department: "Operations",
+      active: true,
+      createdBy: EMP_A_UID,
+      createdAt: acceptTs,
+      updatedAt: acceptTs,
+    }
+  );
+  acceptBatch.set(
+    empADb.collection("organizations").doc(ORG_A_ID).collection("employees").doc(EMP_A_UID),
+    {
+      employeeId: EMP_A_UID,
+      organizationId: ORG_A_ID,
+      userId: EMP_A_UID,
+      fullName: "Emp Alpha",
+      email: EMP_A_EMAIL,
+      mobileNumber: "",
+      whatsappNumber: "+919876543211",
+      departmentId: "dept_operations",
+      department: "Operations",
+      role: "EMPLOYEE",
+      tenantRole: "EMPLOYEE",
+      active: true,
+      availabilityStatus: "AVAILABLE",
+      currentOpenTaskCount: 0,
+      preferredLanguage: "en-IN",
+      whatsappNotificationConsent: true,
+      createdBy: EMP_A_UID,
+      createdAt: acceptTs,
+      updatedAt: acceptTs,
+    }
+  );
+  acceptBatch.update(empADb.collection("users").doc(EMP_A_UID), {
+    activeOrganizationId: ORG_A_ID,
+    organizationIds: [ORG_A_ID],
+    updatedAt: acceptTs,
+  });
+  await assertSucceeds(acceptBatch.commit());
+});
+
+test("Multi-tenant strict isolation & org-scoped RBAC (Owner, Manager, Employee, Cross-Tenant)", async () => {
+  const founderADb = verifiedContext(FOUNDER_A_UID, FOUNDER_A_EMAIL).firestore();
+  const mgrADb = verifiedContext(MGR_A_UID, MGR_A_EMAIL).firestore();
+  const empADb = verifiedContext(EMP_A_UID, EMP_A_EMAIL).firestore();
+  const founderBDb = verifiedContext(FOUNDER_B_UID, FOUNDER_B_EMAIL).firestore();
+
+  // Setup Org A & Org B
+  await assertSucceeds(
+    founderADb.collection("users").doc(FOUNDER_A_UID).set(
+      baseUserPayload(FOUNDER_A_UID, FOUNDER_A_EMAIL)
+    )
+  );
+  await assertSucceeds(
+    createOrgViaBatch(founderADb, FOUNDER_A_UID, FOUNDER_A_EMAIL, ORG_A_ID, "Acme Alpha")
+  );
+  await assertSucceeds(
+    founderBDb.collection("users").doc(FOUNDER_B_UID).set(
+      baseUserPayload(FOUNDER_B_UID, FOUNDER_B_EMAIL)
+    )
+  );
+  await assertSucceeds(
+    createOrgViaBatch(founderBDb, FOUNDER_B_UID, FOUNDER_B_EMAIL, ORG_B_ID, "Beta Corp")
+  );
+
+  // Org A Owner provisions Manager A and Employee A inside Org A
+  const ts = nowPast(2000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(MGR_A_UID).set(
+      baseUserPayload(MGR_A_UID, MGR_A_EMAIL, "MANAGER", "MANAGER", {
+        activeOrganizationId: ORG_A_ID,
+        organizationIds: [ORG_A_ID],
+      })
+    );
+    await db.collection("users").doc(EMP_A_UID).set(
+      baseUserPayload(EMP_A_UID, EMP_A_EMAIL, "EMPLOYEE", "EMPLOYEE", {
+        activeOrganizationId: ORG_A_ID,
+        organizationIds: [ORG_A_ID],
+        reportingManagerId: MGR_A_UID,
+        managerUids: [MGR_A_UID],
+      })
+    );
+    await db.collection("organizationMemberships").doc(`${ORG_A_ID}_${MGR_A_UID}`).set({
+      membershipId: `${ORG_A_ID}_${MGR_A_UID}`,
+      organizationId: ORG_A_ID,
+      organizationName: "Acme Alpha",
+      userId: MGR_A_UID,
+      email: MGR_A_EMAIL,
+      role: "MANAGER",
+      department: "Operations",
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("organizationMemberships").doc(`${ORG_A_ID}_${EMP_A_UID}`).set({
+      membershipId: `${ORG_A_ID}_${EMP_A_UID}`,
+      organizationId: ORG_A_ID,
+      organizationName: "Acme Alpha",
+      userId: EMP_A_UID,
+      email: EMP_A_EMAIL,
+      role: "EMPLOYEE",
+      department: "Operations",
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  // Org A Owner creates routing rule & task & assignment & whatsappMessage & auditLog
+  const orgARef = founderADb.collection("organizations").doc(ORG_A_ID);
+  await assertSucceeds(
+    orgARef.collection("routingRules").doc("rule_a_1").set({
+      ruleId: "rule_a_1",
+      organizationId: ORG_A_ID,
+      name: "Ops Auto",
+      department: "Operations",
+      autoAssignEnabled: true,
+      active: true,
+      createdBy: FOUNDER_A_UID,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  const mgrOrgARef = mgrADb.collection("organizations").doc(ORG_A_ID);
+  await assertSucceeds(
+    mgrOrgARef.collection("tasks").doc("FS-2026-00001").set({
+      organizationId: ORG_A_ID,
       taskCode: "FS-2026-00001",
-      title: "Prepare Q4 Curriculum Audit",
-      description: "Audit module alignment and submit checklist.",
-      additionalInstructions: "Attach signed PDF.",
-      createdBy: MANAGER_UID,
-      createdByName: "Manager One",
-      assignedEmployeeIds: [EMP_A_UID, EMP_B_UID],
-      assignedEmployeeNames: ["Emp A", "Emp B"],
+      title: "Inspect Batch 12",
+      description: "Verify packaging.",
+      additionalInstructions: "",
+      createdBy: MGR_A_UID,
+      createdByName: "Manager A",
+      assignedEmployeeIds: [EMP_A_UID],
+      assignedEmployeeNames: ["Emp A"],
       teamId: "",
       teamName: "",
       department: "Operations",
@@ -179,31 +589,31 @@ test("Admin & Manager role boundaries on tasks, multi-employee assignments, and 
       completionRemarks: "",
       attachmentLinks: [],
       evidenceLinks: [],
-      managerUids: [MANAGER_UID],
-      viewerUids: [MANAGER_UID, EMP_A_UID, EMP_B_UID],
+      managerUids: [MGR_A_UID],
+      viewerUids: [FOUNDER_A_UID, MGR_A_UID, EMP_A_UID],
       createdAt: ts,
       updatedAt: ts,
     })
   );
 
-  // Separate assignments for Emp A and Emp B
   await assertSucceeds(
-    managerDb.collection("taskAssignments").doc("assign_a").set({
+    mgrOrgARef.collection("taskAssignments").doc("FS-2026-00001_emp_a").set({
+      organizationId: ORG_A_ID,
       taskId: "FS-2026-00001",
       taskCode: "FS-2026-00001",
-      taskTitle: "Prepare Q4 Curriculum Audit",
+      taskTitle: "Inspect Batch 12",
       department: "Operations",
       priority: "HIGH",
       employeeId: EMP_A_UID,
       employeeName: "Emp A",
       employeeWhatsapp: "+919876543210",
-      managerId: MANAGER_UID,
-      createdBy: MANAGER_UID,
+      managerId: MGR_A_UID,
+      createdBy: MGR_A_UID,
       status: "ASSIGNED",
       employeeRemarks: "",
       reviewRemarks: "",
       evidenceLinks: [],
-      viewerUids: [MANAGER_UID, EMP_A_UID],
+      viewerUids: [FOUNDER_A_UID, MGR_A_UID, EMP_A_UID],
       deadlineAt: nowFuture(),
       createdAt: ts,
       updatedAt: ts,
@@ -211,419 +621,267 @@ test("Admin & Manager role boundaries on tasks, multi-employee assignments, and 
   );
 
   await assertSucceeds(
-    managerDb.collection("taskAssignments").doc("assign_b").set({
-      taskId: "FS-2026-00001",
-      taskCode: "FS-2026-00001",
-      taskTitle: "Prepare Q4 Curriculum Audit",
-      department: "Operations",
-      priority: "HIGH",
-      employeeId: EMP_B_UID,
-      employeeName: "Emp B",
-      employeeWhatsapp: "+919876543210",
-      managerId: MANAGER_UID,
-      createdBy: MANAGER_UID,
-      status: "ASSIGNED",
-      employeeRemarks: "",
-      reviewRemarks: "",
-      evidenceLinks: [],
-      viewerUids: [MANAGER_UID, EMP_B_UID],
-      deadlineAt: nowFuture(),
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-
-  // Emp A submits completion on their own assignment
-  await assertSucceeds(
-    empADb.collection("taskAssignments").doc("assign_a").update({
-      status: "COMPLETION_SUBMITTED",
-      employeeRemarks: "Done with section A",
-      submittedAt: nowPast(500),
-      updatedAt: nowPast(500),
-    })
-  );
-
-  // Emp A CANNOT self-approve their assignment
-  await assertFails(
-    empADb.collection("taskAssignments").doc("assign_a").update({
-      status: "APPROVED",
-      updatedAt: nowPast(400),
-    })
-  );
-
-  // Emp A CANNOT touch Emp B's assignment
-  await assertFails(
-    empADb.collection("taskAssignments").doc("assign_b").update({
-      status: "COMPLETION_SUBMITTED",
-      updatedAt: nowPast(400),
-    })
-  );
-
-  // Emp A CANNOT modify priority or deadline
-  await assertFails(
-    empADb.collection("taskAssignments").doc("assign_a").update({
-      priority: "LOW",
-      updatedAt: nowPast(400),
-    })
-  );
-
-  // Manager CAN approve Emp A's assignment
-  await assertSucceeds(
-    managerDb.collection("taskAssignments").doc("assign_a").update({
-      status: "APPROVED",
-      reviewRemarks: "Verified and approved.",
-      completedAt: nowPast(300),
-      updatedAt: nowPast(300),
-    })
-  );
-
-  // Once APPROVED, Emp A cannot mutate terminal assignment
-  await assertFails(
-    empADb.collection("taskAssignments").doc("assign_a").update({
-      status: "IN_PROGRESS",
-      updatedAt: nowPast(200),
-    })
-  );
-
-  // Manager assigned to their own taskAssignment CANNOT self-approve it
-  await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    await ctx.firestore().collection("taskAssignments").doc("assign_mgr_self").set({
-      taskId: "FS-2026-00001",
-      taskCode: "FS-2026-00001",
-      taskTitle: "Manager Self Task",
-      department: "Operations",
-      priority: "HIGH",
-      employeeId: MANAGER_UID,
-      employeeName: "Manager One",
-      employeeWhatsapp: "+919876543210",
-      managerId: ADMIN_UID,
-      createdBy: MANAGER_UID,
-      status: "COMPLETION_SUBMITTED",
-      employeeRemarks: "",
-      reviewRemarks: "",
-      evidenceLinks: [],
-      viewerUids: [ADMIN_UID, MANAGER_UID],
-      deadlineAt: nowFuture(),
-      createdAt: ts,
-      updatedAt: ts,
-    });
-  });
-  await assertFails(
-    managerDb.collection("taskAssignments").doc("assign_mgr_self").update({
-      status: "APPROVED",
-      updatedAt: nowPast(100),
-    })
-  );
-
-  // Filtered queries match rules; unfiltered list queries fail for non-admins
-  await assertSucceeds(
-    empADb.collection("taskAssignments").where("employeeId", "==", EMP_A_UID).get()
-  );
-  await assertFails(empADb.collection("taskAssignments").get());
-  await assertSucceeds(adminDb.collection("taskAssignments").get());
-});
-
-test("Shadow fields, @DocumentId 'id' leakage, and immutable taskEvents are enforced", async () => {
-  await seedUsers();
-  const adminDb = adminContext().firestore();
-  const empADb = testEnv.authenticatedContext(EMP_A_UID).firestore();
-  const ts = nowPast(2000);
-
-  // Reject ghost field / @DocumentId `id` field
-  await assertFails(
-    adminDb.collection("teams").doc("team_1").set({
-      id: "team_1",
-      name: "Curriculum",
-      department: "Academics",
-      leaderId: MANAGER_UID,
-      leaderName: "Manager One",
-      memberIds: [EMP_A_UID],
-      memberNames: ["Emp A"],
-      viewerUids: [ADMIN_UID, MANAGER_UID, EMP_A_UID],
-      active: true,
-      createdBy: ADMIN_UID,
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-
-  await assertSucceeds(
-    adminDb.collection("teams").doc("team_1").set({
-      name: "Curriculum",
-      department: "Academics",
-      leaderId: MANAGER_UID,
-      leaderName: "Manager One",
-      memberIds: [EMP_A_UID],
-      memberNames: ["Emp A"],
-      viewerUids: [ADMIN_UID, MANAGER_UID, EMP_A_UID],
-      active: true,
-      createdBy: ADMIN_UID,
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-
-  // Task events are create-only & immutable
-  await assertSucceeds(
-    empADb.collection("taskEvents").doc("evt_1").set({
-      taskId: "FS-2026-00001",
-      taskCode: "FS-2026-00001",
-      assignmentId: "assign_a",
-      actorId: EMP_A_UID,
-      actorName: "Emp A",
-      actorRole: "EMPLOYEE",
-      eventType: "ACCEPTED",
-      message: "Accepted task",
-      viewerUids: [MANAGER_UID, EMP_A_UID],
-      createdAt: ts,
-    })
-  );
-  await assertFails(
-    empADb.collection("taskEvents").doc("evt_1").update({ message: "Tampered" })
-  );
-  await assertFails(adminDb.collection("taskEvents").doc("evt_1").delete());
-});
-
-test("WhatsApp logs and systemSettings permissions obey role hierarchy", async () => {
-  await seedUsers();
-  const adminDb = adminContext().firestore();
-  const managerDb = testEnv.authenticatedContext(MANAGER_UID).firestore();
-  const empADb = testEnv.authenticatedContext(EMP_A_UID).firestore();
-  const ts = nowPast(1500);
-
-  // Admin writes whatsappConfig
-  await assertSucceeds(
-    adminDb.collection("systemSettings").doc("whatsappConfig").set({
-      settingType: "WHATSAPP_CONFIG",
-      mode: "MOCK_MODE",
-      connectionStatus: "MOCK_MODE_DISCONNECTED",
-      businessPhoneNumber: "+919876543210",
-      webhookEndpoint: "",
-      templateTaskAssignedStatus: "PENDING_APPROVAL",
-      templateReminderStatus: "PENDING_APPROVAL",
-      templateCompletionStatus: "PENDING_APPROVAL",
-      autoSendOnTaskAssign: false,
-      updatedBy: ADMIN_UID,
-      updatedAt: ts,
-    })
-  );
-
-  // Employee cannot modify whatsappConfig
-  await assertFails(
-    empADb.collection("systemSettings").doc("whatsappConfig").update({
-      mode: "LIVE",
-      updatedBy: EMP_A_UID,
-      updatedAt: nowPast(500),
-    })
-  );
-
-  // Manager can increment taskCounter
-  await assertSucceeds(
-    managerDb.collection("systemSettings").doc("taskCounter").set({
-      settingType: "TASK_COUNTER",
-      year: 2026,
-      lastSequence: 1,
-      updatedBy: MANAGER_UID,
-      updatedAt: ts,
-    })
-  );
-
-  // Manager logs mock WhatsApp message
-  await assertSucceeds(
-    managerDb.collection("whatsappMessages").doc("msg_1").set({
+    mgrADb.collection("whatsappMessages").doc("wa_a_1").set({
+      organizationId: ORG_A_ID,
       taskId: "FS-2026-00001",
       taskCode: "FS-2026-00001",
       recipientUserId: EMP_A_UID,
       recipientName: "Emp A",
       recipientPhoneE164: "+919876543210",
       direction: "OUTBOUND",
-      templateName: "task_assigned",
-      messageBody: "New task assigned: FS-2026-00001",
-      deliveryStatus: "MOCK_QUEUED",
-      mode: "MOCK_MODE",
-      errorMessage: "Mock mode active: backend webhook not configured.",
-      createdBy: MANAGER_UID,
-      viewerUids: [MANAGER_UID, EMP_A_UID],
-      createdAt: ts,
-    })
-  );
-
-  // Employee cannot create outbound WhatsApp log
-  await assertFails(
-    empADb.collection("whatsappMessages").doc("msg_2").set({
-      taskId: "FS-2026-00001",
-      taskCode: "FS-2026-00001",
-      recipientUserId: EMP_B_UID,
-      recipientName: "Emp B",
-      recipientPhoneE164: "+919876543210",
-      direction: "OUTBOUND",
-      templateName: "task_reminder",
-      messageBody: "Reminder",
+      templateName: "task_assignment",
+      messageBody: "New task FS-2026-00001",
       deliveryStatus: "MOCK_QUEUED",
       mode: "MOCK_MODE",
       errorMessage: "",
-      createdBy: EMP_A_UID,
-      viewerUids: [EMP_A_UID, EMP_B_UID],
+      createdBy: MGR_A_UID,
+      viewerUids: [FOUNDER_A_UID, MGR_A_UID, EMP_A_UID],
       createdAt: ts,
     })
   );
 
-  // Employee cannot spoof whatsappBsuid or lastWhatsappInboundAt on their own profile
+  // CROSS-TENANT ISOLATION: Tenant B Owner CANNOT read/list/write anything inside Org A or legacy root
+  const bTryingOrgA = founderBDb.collection("organizations").doc(ORG_A_ID);
+  await assertFails(bTryingOrgA.get());
+  await assertFails(bTryingOrgA.collection("employees").get());
+  await assertFails(bTryingOrgA.collection("departments").get());
+  await assertFails(bTryingOrgA.collection("teams").get());
+  await assertFails(bTryingOrgA.collection("tasks").get());
+  await assertFails(bTryingOrgA.collection("taskAssignments").get());
+  await assertFails(bTryingOrgA.collection("routingRules").get());
+  await assertFails(bTryingOrgA.collection("whatsappConnections").doc("default").get());
+  await assertFails(bTryingOrgA.collection("settings").doc("departments").get());
+  await assertFails(founderBDb.collection("subscriptions").doc(ORG_A_ID).get());
   await assertFails(
-    empADb.collection("users").doc(EMP_A_UID).update({
-      whatsappBsuid: "bsuid_spoofed",
+    founderBDb
+      .collection("whatsappMessages")
+      .where("organizationId", "==", ORG_A_ID)
+      .get()
+  );
+  const crossTenantMsgSnap = await assertSucceeds(
+    founderBDb
+      .collection("whatsappMessages")
+      .where("organizationId", "==", ORG_A_ID)
+      .where("viewerUids", "array-contains", FOUNDER_B_UID)
+      .get()
+  );
+  if (!crossTenantMsgSnap.empty) {
+    throw new Error("Cross-tenant whatsappMessages query leaked documents!");
+  }
+  await assertFails(founderBDb.collection("whatsappMessages").doc("wa_a_1").get());
+  await assertFails(founderBDb.collection("tasks").get());
+
+  // Tenant A scoped whatsappMessages query SUCCEEDS for Org A owner/manager
+  await assertSucceeds(
+    founderADb
+      .collection("whatsappMessages")
+      .where("organizationId", "==", ORG_A_ID)
+      .where("viewerUids", "array-contains", FOUNDER_A_UID)
+      .get()
+  );
+
+  // Within Org A: Employee boundaries
+  const empOrgARef = empADb.collection("organizations").doc(ORG_A_ID);
+  await assertFails(empOrgARef.collection("routingRules").get());
+  await assertFails(empOrgARef.collection("whatsappConnections").doc("default").get());
+  await assertFails(
+    empOrgARef.collection("departments").doc("dept_hack").set({
+      departmentId: "dept_hack",
+      organizationId: ORG_A_ID,
+      name: "Hack",
+      active: true,
+      createdBy: EMP_A_UID,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  // Employee requires viewerUids filter on org tasks
+  await assertFails(empOrgARef.collection("tasks").get());
+  await assertSucceeds(
+    empOrgARef.collection("tasks").where("viewerUids", "array-contains", EMP_A_UID).get()
+  );
+
+  // Employee updates own assignment -> COMPLETION_SUBMITTED, cannot self-approve
+  await assertSucceeds(
+    empOrgARef.collection("taskAssignments").doc("FS-2026-00001_emp_a").update({
+      status: "COMPLETION_SUBMITTED",
+      employeeRemarks: "Verified",
+      submittedAt: nowPast(400),
       updatedAt: nowPast(400),
     })
   );
-
-  // Client SDKs (even Admin) cannot read/write server-only idempotency or reminderRuns collections
-  await assertFails(adminDb.collection("whatsappWebhookEvents").doc("wamid_1").get());
   await assertFails(
-    adminDb.collection("whatsappWebhookEvents").doc("wamid_1").set({ wamid: "wamid_1" })
-  );
-  await assertFails(adminDb.collection("reminderRuns").doc("run_1").get());
-});
-
-test("Employees, departments, routingRules, integrationSettings, voiceTaskDrafts, and inboundWhatsAppEvents enforce RBAC", async () => {
-  await seedUsers();
-  const adminDb = adminContext().firestore();
-  const managerDb = testEnv.authenticatedContext(MANAGER_UID).firestore();
-  const empADb = testEnv.authenticatedContext(EMP_A_UID).firestore();
-  const ts = nowPast(1500);
-
-  // Admin creates employee directory record & department & routing rule
-  await assertSucceeds(
-    adminDb.collection("employees").doc(EMP_A_UID).set({
-      employeeId: EMP_A_UID,
-      userId: EMP_A_UID,
-      fullName: "Aarav Sharma",
-      email: "aarav@funscholar.com",
-      mobileNumber: "+919876543210",
-      whatsappNumber: "+919876543210",
-      departmentId: "operations",
-      department: "Operations",
-      designation: "Warehouse Associate",
-      skills: ["Inventory", "Dispatch"],
-      reportingManagerId: MANAGER_UID,
-      reportingManagerName: "Manager One",
-      managerUids: [MANAGER_UID],
-      active: true,
-      availabilityStatus: "AVAILABLE",
-      currentOpenTaskCount: 1,
-      preferredLanguage: "hi-IN",
-      whatsappNotificationConsent: true,
-      createdBy: ADMIN_UID,
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-
-  // Employee cannot modify own designation or active flag on employees collection
-  await assertFails(
-    empADb.collection("employees").doc(EMP_A_UID).update({
-      designation: "Director",
+    empOrgARef.collection("taskAssignments").doc("FS-2026-00001_emp_a").update({
+      status: "APPROVED",
       updatedAt: nowPast(300),
     })
   );
 
-  // Employee CAN update own availabilityStatus & preferredLanguage
+  // Manager approves Emp A's assignment; terminal APPROVED locks further Emp A edits
   await assertSucceeds(
-    empADb.collection("employees").doc(EMP_A_UID).update({
-      availabilityStatus: "BUSY",
-      preferredLanguage: "bn-IN",
-      updatedAt: nowPast(300),
-    })
-  );
-
-  // Departments & routingRules & integrationSettings are Admin-write only
-  await assertSucceeds(
-    adminDb.collection("departments").doc("operations").set({
-      departmentId: "operations",
-      name: "Operations",
-      active: true,
-      createdBy: ADMIN_UID,
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-  await assertFails(
-    managerDb.collection("departments").doc("hack").set({
-      departmentId: "hack",
-      name: "Hack",
-      active: true,
-      createdBy: MANAGER_UID,
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-
-  await assertSucceeds(
-    adminDb.collection("routingRules").doc("rule_ops").set({
-      ruleId: "rule_ops",
-      name: "Operations Auto Router",
-      department: "Operations",
-      requiredDesignation: "Warehouse Associate",
-      requiredSkills: ["Inventory"],
-      preferredEmployeeIds: [EMP_A_UID],
-      priority: 100,
-      autoAssignEnabled: true,
-      maxOpenTasksThreshold: 5,
-      preferSameDepartment: true,
-      preferAvailableOnly: true,
-      active: true,
-      createdBy: ADMIN_UID,
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-  await assertFails(
-    empADb.collection("routingRules").doc("rule_ops").get()
-  );
-  await assertSucceeds(
-    managerDb.collection("routingRules").doc("rule_ops").get()
-  );
-
-  await assertSucceeds(
-    adminDb.collection("integrationSettings").doc("global").set({
-      settingType: "GLOBAL_INTEGRATION",
-      autoAssignMode: true,
-      requireManagerVerificationForCompletion: false,
-      autoSendOnTaskAssign: true,
-      updatedBy: ADMIN_UID,
-      updatedAt: ts,
-    })
-  );
-  await assertFails(
-    empADb.collection("integrationSettings").doc("global").update({
-      autoAssignMode: false,
-      updatedBy: EMP_A_UID,
+    mgrOrgARef.collection("taskAssignments").doc("FS-2026-00001_emp_a").update({
+      status: "APPROVED",
+      reviewRemarks: "Approved",
+      completedAt: nowPast(200),
       updatedAt: nowPast(200),
     })
   );
-
-  // voiceTaskDrafts & inboundWhatsAppEvents are backend-write only; transcripts remain private
-  await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    await ctx.firestore().collection("inboundWhatsAppEvents").doc("evt_wa_1").set({
-      wamid: "wamid_123",
-      employeeId: EMP_A_UID,
-      transcription: "Kaam ho gaya",
-      aiIntent: "COMPLETE_TASK",
-    });
-    await ctx.firestore().collection("voiceTaskDrafts").doc("draft_1").set({
-      draftId: "draft_1",
-      transcript: "Assign inventory count",
-      createdBy: MANAGER_UID,
-    });
-  });
-
-  await assertFails(empADb.collection("inboundWhatsAppEvents").doc("evt_wa_1").get());
-  await assertSucceeds(adminDb.collection("inboundWhatsAppEvents").doc("evt_wa_1").get());
   await assertFails(
-    adminDb.collection("inboundWhatsAppEvents").doc("evt_wa_2").set({ wamid: "spoof" })
+    empOrgARef.collection("taskAssignments").doc("FS-2026-00001_emp_a").update({
+      status: "IN_PROGRESS",
+      updatedAt: nowPast(100),
+    })
   );
-  await assertSucceeds(managerDb.collection("voiceTaskDrafts").doc("draft_1").get());
-  await assertFails(empADb.collection("voiceTaskDrafts").doc("draft_1").get());
+
+  // Manager self-approval blocked inside org
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx
+      .firestore()
+      .collection("organizations")
+      .doc(ORG_A_ID)
+      .collection("taskAssignments")
+      .doc("mgr_self")
+      .set({
+        organizationId: ORG_A_ID,
+        taskId: "FS-2026-00001",
+        taskCode: "FS-2026-00001",
+        taskTitle: "Self Check",
+        department: "Operations",
+        priority: "HIGH",
+        employeeId: MGR_A_UID,
+        employeeName: "Manager A",
+        employeeWhatsapp: "+919876543210",
+        managerId: FOUNDER_A_UID,
+        createdBy: MGR_A_UID,
+        status: "COMPLETION_SUBMITTED",
+        employeeRemarks: "",
+        reviewRemarks: "",
+        evidenceLinks: [],
+        viewerUids: [FOUNDER_A_UID, MGR_A_UID],
+        deadlineAt: nowFuture(),
+        createdAt: ts,
+        updatedAt: ts,
+      });
+  });
+  await assertFails(
+    mgrOrgARef.collection("taskAssignments").doc("mgr_self").update({
+      status: "APPROVED",
+      updatedAt: nowPast(100),
+    })
+  );
+
+  // Shadow @DocumentId 'id' leakage rejected in org teams
+  await assertFails(
+    orgARef.collection("teams").doc("team_a").set({
+      id: "team_a",
+      organizationId: ORG_A_ID,
+      name: "Core",
+      department: "Operations",
+      leaderId: MGR_A_UID,
+      leaderName: "Manager A",
+      memberIds: [EMP_A_UID],
+      memberNames: ["Emp A"],
+      viewerUids: [FOUNDER_A_UID, MGR_A_UID, EMP_A_UID],
+      active: true,
+      createdBy: FOUNDER_A_UID,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Immutable taskEvents & auditLogs
+  await assertSucceeds(
+    empOrgARef.collection("taskEvents").doc("evt_a_1").set({
+      organizationId: ORG_A_ID,
+      taskId: "FS-2026-00001",
+      taskCode: "FS-2026-00001",
+      assignmentId: "FS-2026-00001_emp_a",
+      actorId: EMP_A_UID,
+      actorName: "Emp A",
+      actorRole: "EMPLOYEE",
+      eventType: "COMMENT_ADDED",
+      message: "Checked batch.",
+      viewerUids: [FOUNDER_A_UID, MGR_A_UID, EMP_A_UID],
+      createdAt: ts,
+    })
+  );
+  await assertFails(
+    founderADb
+      .collection("organizations")
+      .doc(ORG_A_ID)
+      .collection("taskEvents")
+      .doc("evt_a_1")
+      .update({ message: "Tampered" })
+  );
+
+  await assertSucceeds(
+    founderADb.collection("auditLogs").doc("audit_1").set({
+      auditLogId: "audit_1",
+      organizationId: ORG_A_ID,
+      actorId: FOUNDER_A_UID,
+      actorEmail: FOUNDER_A_EMAIL,
+      actorRole: "ORGANIZATION_OWNER",
+      action: "CREATE_TASK",
+      targetPath: `organizations/${ORG_A_ID}/tasks/FS-2026-00001`,
+      summary: "Created task",
+      createdAt: ts,
+    })
+  );
+  await assertFails(
+    founderADb.collection("auditLogs").doc("audit_1").delete()
+  );
+
+  // Backend-only collections stay blocked from client writes
+  await assertFails(founderADb.collection("whatsappWebhookEvents").doc("wh_1").get());
+  await assertFails(founderADb.collection("reminderRuns").doc("rr_1").get());
+  await assertFails(
+    orgARef.collection("voiceTaskDrafts").doc("d_1").set({ draftId: "d_1", createdBy: FOUNDER_A_UID })
+  );
 });
 
+test("Legacy org_funscholar compatibility preserved for info@funscholar.com and blocked for external tenants", async () => {
+  const bootDb = bootAdminContext().firestore();
+  const founderBDb = verifiedContext(FOUNDER_B_UID, FOUNDER_B_EMAIL).firestore();
+  const ts = nowPast(2000);
 
+  await assertSucceeds(
+    bootDb.collection("users").doc(BOOT_ADMIN_UID).set(
+      baseUserPayload(BOOT_ADMIN_UID, BOOT_ADMIN_EMAIL, "ADMIN", "ORGANIZATION_OWNER", {
+        activeOrganizationId: "org_funscholar",
+        organizationIds: ["org_funscholar"],
+      })
+    )
+  );
+  await assertSucceeds(
+    bootDb.collection("departments").doc("operations").set({
+      departmentId: "operations",
+      name: "Operations",
+      active: true,
+      createdBy: BOOT_ADMIN_UID,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    bootDb.collection("systemSettings").doc("whatsappConfig").set({
+      settingType: "WHATSAPP_CONFIG",
+      mode: "MOCK_MODE",
+      connectionStatus: "MOCK_MODE_DISCONNECTED",
+      businessPhoneNumber: "+919876543210",
+      updatedBy: BOOT_ADMIN_UID,
+      updatedAt: ts,
+    })
+  );
 
+  // External Tenant B user cannot access legacy root collections
+  await assertSucceeds(
+    founderBDb.collection("users").doc(FOUNDER_B_UID).set(
+      baseUserPayload(FOUNDER_B_UID, FOUNDER_B_EMAIL)
+    )
+  );
+  await assertSucceeds(
+    createOrgViaBatch(founderBDb, FOUNDER_B_UID, FOUNDER_B_EMAIL, ORG_B_ID, "Beta Corp")
+  );
+  await assertFails(founderBDb.collection("departments").doc("operations").get());
+  await assertFails(founderBDb.collection("systemSettings").doc("whatsappConfig").get());
+});

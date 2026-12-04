@@ -6,7 +6,7 @@ import {
   createSpeechToTextService,
 } from "./ai/speechService";
 import { AppConfig } from "./config";
-import { FirebaseServices } from "./firebase";
+import { FirebaseServices, verifyFirestoreDiagnostics } from "./firebase";
 import { createSlidingWindowRateLimiter } from "./middleware/rateLimit";
 import { createApiRouter } from "./routes/api";
 import { createSchedulerRouter } from "./routes/scheduler";
@@ -39,12 +39,17 @@ export function createApp(params: {
     next();
   });
 
-  // Public liveness check (exposes zero secrets)
-  app.get("/health", (_req, res) => {
+  // Public liveness + Firestore configuration check (exposes zero secrets)
+  app.get("/health", async (_req, res) => {
+    const firestoreDiag = await verifyFirestoreDiagnostics(firebase, config);
     res.json({
-      status: "ok",
+      status: firestoreDiag.connected ? "ok" : "degraded",
       service: "funscholar-whatsapp-backend",
       providerMode: provider.mode,
+      projectId: firestoreDiag.projectId,
+      firestoreDatabaseId: firestoreDiag.firestoreDatabaseId,
+      firestoreConnectionStatus: firestoreDiag.connected ? "CONNECTED" : "ERROR",
+      serviceAccountEmail: firestoreDiag.serviceAccountEmail,
     });
   });
 
@@ -67,14 +72,26 @@ export function createApp(params: {
   app.get("/api/whatsapp/health", apiLimiter, async (_req, res) => {
     res.setHeader("Cache-Control", "no-store");
     try {
-      const health = await service.getSimpleWhatsAppWebhookHealth();
-      res.status(200).json(health);
+      const [health, firestoreDiag] = await Promise.all([
+        service.getSimpleWhatsAppWebhookHealth(),
+        verifyFirestoreDiagnostics(firebase, config),
+      ]);
+      res.status(200).json({
+        ...health,
+        projectId: firestoreDiag.projectId,
+        firestoreDatabaseId: firestoreDiag.firestoreDatabaseId,
+        firestoreConnectionStatus: firestoreDiag.connected ? "CONNECTED" : "ERROR",
+        serviceAccountEmail: firestoreDiag.serviceAccountEmail,
+      });
     } catch (err) {
       res.status(500).json({
         ok: false,
         backendStatus: "ERROR",
         firebaseStatus: "ERROR",
         webhookStatus: "ERROR",
+        projectId: config.googleCloudProject,
+        firestoreDatabaseId: config.firestoreDatabaseId,
+        firestoreConnectionStatus: "ERROR",
         error: err instanceof Error ? err.message : "Health check failed.",
       });
     }

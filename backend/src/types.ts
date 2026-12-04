@@ -1,6 +1,73 @@
 import { Timestamp } from "firebase-admin/firestore";
 
 export type UserRole = "ADMIN" | "MANAGER" | "EMPLOYEE";
+
+export type TenantRole =
+  | "PLATFORM_SUPER_ADMIN"
+  | "ORGANIZATION_OWNER"
+  | "ORGANIZATION_ADMIN"
+  | "DEPARTMENT_HEAD"
+  | "MANAGER"
+  | "EMPLOYEE";
+
+export const DEFAULT_ORGANIZATION_ID = "org_funscholar";
+export const DEFAULT_ORGANIZATION_NAME = "Funscholar Innovations Pvt Ltd";
+
+export function normalizeTenantRole(
+  rawRole?: string | null,
+  isPlatformSuperAdmin = false
+): TenantRole {
+  if (isPlatformSuperAdmin) return "PLATFORM_SUPER_ADMIN";
+  const upper = (rawRole || "").trim().toUpperCase();
+  switch (upper) {
+    case "PLATFORM_SUPER_ADMIN":
+      return "PLATFORM_SUPER_ADMIN";
+    case "ORGANIZATION_OWNER":
+    case "OWNER":
+      return "ORGANIZATION_OWNER";
+    case "ORGANIZATION_ADMIN":
+    case "ADMIN":
+      return "ORGANIZATION_ADMIN";
+    case "DEPARTMENT_HEAD":
+      return "DEPARTMENT_HEAD";
+    case "MANAGER":
+      return "MANAGER";
+    default:
+      return "EMPLOYEE";
+  }
+}
+
+export function tenantRoleToLegacyRole(role: TenantRole): UserRole {
+  switch (role) {
+    case "PLATFORM_SUPER_ADMIN":
+    case "ORGANIZATION_OWNER":
+    case "ORGANIZATION_ADMIN":
+      return "ADMIN";
+    case "DEPARTMENT_HEAD":
+    case "MANAGER":
+      return "MANAGER";
+    default:
+      return "EMPLOYEE";
+  }
+}
+
+export function isOrgAdminRole(role: TenantRole | UserRole): boolean {
+  return (
+    role === "PLATFORM_SUPER_ADMIN" ||
+    role === "ORGANIZATION_OWNER" ||
+    role === "ORGANIZATION_ADMIN" ||
+    role === "ADMIN"
+  );
+}
+
+export function isOrgManagerOrAboveRole(role: TenantRole | UserRole): boolean {
+  return (
+    isOrgAdminRole(role) ||
+    role === "DEPARTMENT_HEAD" ||
+    role === "MANAGER"
+  );
+}
+
 export type TaskPriority = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
 export type TaskStatus =
   | "ASSIGNED"
@@ -16,6 +83,122 @@ export type TaskStatus =
 
 export type AvailabilityStatus = "AVAILABLE" | "BUSY" | "ON_LEAVE" | "OFFLINE";
 export type SpeechLanguageCode = "en-IN" | "hi-IN" | "bn-IN";
+export type AccountStatus = "ACTIVE" | "INVITED" | "SUSPENDED";
+export type PlanTier = "FREE" | "PRO" | "ENTERPRISE";
+export type OrganizationStatus = "ACTIVE" | "SUSPENDED";
+export type InvitationStatus = "PENDING" | "ACCEPTED" | "REVOKED" | "EXPIRED";
+
+export interface OrganizationDoc {
+  organizationId: string;
+  name: string;
+  slug: string;
+  planTier: PlanTier;
+  status: OrganizationStatus;
+  ownerUserId: string;
+  bootstrapped?: boolean;
+  defaultDepartments?: string[];
+  createdBy: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface OrganizationMembershipDoc {
+  membershipId: string;
+  organizationId: string;
+  organizationName: string;
+  userId: string;
+  email: string;
+  displayName?: string;
+  role: TenantRole;
+  departmentId?: string;
+  department: string;
+  reportingManagerId?: string;
+  reportingManagerName?: string;
+  managerUids?: string[];
+  active: boolean;
+  invitedBy?: string;
+  joinedAt?: Timestamp;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface DepartmentDoc {
+  departmentId: string;
+  organizationId: string;
+  name: string;
+  description?: string;
+  headUserId?: string;
+  active: boolean;
+  createdBy: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface InvitationDoc {
+  invitationId: string;
+  organizationId: string;
+  organizationName: string;
+  email: string;
+  name: string;
+  whatsappNumber?: string;
+  role: TenantRole;
+  departmentId?: string;
+  department: string;
+  status: InvitationStatus;
+  invitedBy: string;
+  invitedByName: string;
+  acceptedByUserId?: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+  expiresAt?: Timestamp;
+}
+
+export interface AuditLogDoc {
+  auditLogId: string;
+  organizationId: string;
+  actorId: string;
+  actorEmail: string;
+  actorRole: string;
+  action: string;
+  targetPath: string;
+  summary: string;
+  metadata?: Record<string, unknown>;
+  createdAt?: Timestamp;
+}
+
+export interface SubscriptionDoc {
+  subscriptionId: string;
+  organizationId: string;
+  planTier: PlanTier;
+  status: "ACTIVE" | "TRIALING" | "PAST_DUE" | "CANCELLED";
+  maxEmployees: number;
+  whatsappEnabled: boolean;
+  voiceAiEnabled: boolean;
+  updatedAt?: Timestamp;
+}
+
+export interface WhatsAppConnectionDoc {
+  connectionId: string;
+  organizationId: string;
+  mode: string;
+  connectionStatus: string;
+  webhookStatus: string;
+  webhookVerified: boolean;
+  businessPhoneNumber?: string;
+  graphApiVersion?: string;
+  backendServiceUrl?: string;
+  lastHealthCheckAt?: Timestamp;
+  healthCheckSummary?: string;
+  lastWebhookVerifiedAt?: Timestamp;
+  lastWebhookReceivedAt?: Timestamp;
+  lastTestMessageId?: string;
+  lastTestDeliveryStatus?: string;
+  lastTestRecipient?: string;
+  lastTestError?: string;
+  lastTestSentAt?: Timestamp;
+  updatedBy: string;
+  updatedAt?: Timestamp;
+}
 
 export interface UserDoc {
   userId: string;
@@ -26,11 +209,16 @@ export interface UserDoc {
   whatsappNumber: string;
   whatsappBsuid?: string | null;
   lastWhatsappInboundAt?: Timestamp | null;
+  accountStatus?: AccountStatus;
+  activeOrganizationId?: string;
+  organizationIds?: string[];
+  isPlatformSuperAdmin?: boolean;
   departmentId?: string;
   department: string;
   designation?: string;
   skills?: string[];
   role: UserRole;
+  tenantRole?: TenantRole;
   reportingManagerId: string;
   reportingManagerName: string;
   managerUids: string[];
@@ -49,7 +237,9 @@ export interface UserDoc {
 
 export interface EmployeeDoc {
   employeeId: string;
+  organizationId?: string;
   userId: string;
+  employeeCode?: string;
   fullName: string;
   email?: string;
   mobileNumber?: string;
@@ -58,9 +248,11 @@ export interface EmployeeDoc {
   department: string;
   designation?: string;
   skills?: string[];
+  role?: string;
   reportingManagerId?: string;
   reportingManagerName?: string;
   managerUids?: string[];
+  teamIds?: string[];
   active: boolean;
   availabilityStatus?: AvailabilityStatus;
   currentOpenTaskCount?: number;
@@ -73,6 +265,7 @@ export interface EmployeeDoc {
 
 export interface RoutingRuleDoc {
   ruleId: string;
+  organizationId?: string;
   name: string;
   department: string;
   requiredDesignation?: string;
@@ -91,6 +284,7 @@ export interface RoutingRuleDoc {
 
 export interface IntegrationSettingsDoc {
   settingType: string;
+  organizationId?: string;
   autoAssignMode?: boolean;
   requireManagerVerificationForCompletion?: boolean;
   autoSendOnTaskAssign?: boolean;
@@ -111,6 +305,7 @@ export interface IntegrationSettingsDoc {
 }
 
 export interface TaskDoc {
+  organizationId?: string;
   taskCode: string;
   title: string;
   description: string;
@@ -143,6 +338,7 @@ export interface TaskDoc {
 }
 
 export interface TaskAssignmentDoc {
+  organizationId?: string;
   taskId: string;
   taskCode: string;
   taskTitle: string;
@@ -217,6 +413,7 @@ export interface RoutingRecommendation {
 
 export interface VoiceTaskDraftDoc {
   draftId: string;
+  organizationId?: string;
   createdBy: string;
   languageCode: SpeechLanguageCode;
   transcript: string;

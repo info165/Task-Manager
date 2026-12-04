@@ -26,6 +26,45 @@ enum class UserRole(val label: String) {
   }
 }
 
+enum class TenantRole(val label: String) {
+  PLATFORM_SUPER_ADMIN("Platform Super Admin"),
+  ORGANIZATION_OWNER("Organization Owner"),
+  ORGANIZATION_ADMIN("Organization Admin"),
+  DEPARTMENT_HEAD("Department Head"),
+  MANAGER("Manager"),
+  EMPLOYEE("Employee");
+
+  val isOrgAdmin: Boolean
+    get() = this == PLATFORM_SUPER_ADMIN ||
+      this == ORGANIZATION_OWNER ||
+      this == ORGANIZATION_ADMIN
+
+  val isManagerOrAbove: Boolean
+    get() = isOrgAdmin || this == DEPARTMENT_HEAD || this == MANAGER
+
+  fun toLegacyRole(): UserRole = when (this) {
+    PLATFORM_SUPER_ADMIN, ORGANIZATION_OWNER, ORGANIZATION_ADMIN -> UserRole.ADMIN
+    DEPARTMENT_HEAD, MANAGER -> UserRole.MANAGER
+    EMPLOYEE -> UserRole.EMPLOYEE
+  }
+
+  companion object {
+    fun fromRaw(raw: String?): TenantRole {
+      val norm = raw?.trim()?.uppercase(Locale.US) ?: return EMPLOYEE
+      if (norm == "ADMIN") return ORGANIZATION_ADMIN
+      return entries.firstOrNull { it.name == norm } ?: EMPLOYEE
+    }
+  }
+}
+
+enum class SyncStatus(val label: String) {
+  IDLE("Ready"),
+  SAVING("Saving..."),
+  SAVED("Saved to Cloud"),
+  PENDING_SYNCHRONISATION("Pending Synchronisation"),
+  FAILED("Save Failed"),
+}
+
 enum class AvailabilityStatus(val label: String) {
   AVAILABLE("Available"),
   BUSY("Busy"),
@@ -96,6 +135,109 @@ enum class TaskStatus(val label: String) {
 
 @Keep
 @IgnoreExtraProperties
+data class Organization(
+  @DocumentId val id: String = "",
+  val organizationId: String = "",
+  val name: String = "",
+  val slug: String = "",
+  val planTier: String = "FREE",
+  val status: String = "ACTIVE",
+  val ownerUserId: String = "",
+  val bootstrapped: Boolean = false,
+  val defaultDepartments: List<String> = emptyList(),
+  val createdBy: String = "",
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class OrganizationMembership(
+  @DocumentId val id: String = "",
+  val membershipId: String = "",
+  val organizationId: String = "",
+  val organizationName: String = "",
+  val userId: String = "",
+  val email: String = "",
+  val displayName: String = "",
+  val role: String = TenantRole.EMPLOYEE.name,
+  val departmentId: String = "",
+  val department: String = "",
+  val reportingManagerId: String = "",
+  val reportingManagerName: String = "",
+  val managerUids: List<String> = emptyList(),
+  val active: Boolean = true,
+  val invitedBy: String = "",
+  val invitationId: String = "",
+  @ServerTimestamp val joinedAt: Timestamp? = null,
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+  val tenantRoleEnum: TenantRole get() = TenantRole.fromRaw(role)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class OrganizationInvitation(
+  @DocumentId val id: String = "",
+  val invitationId: String = "",
+  val organizationId: String = "",
+  val organizationName: String = "",
+  val email: String = "",
+  val name: String = "",
+  val whatsappNumber: String = "",
+  val role: String = TenantRole.EMPLOYEE.name,
+  val departmentId: String = "",
+  val department: String = "",
+  val status: String = "PENDING",
+  val invitedBy: String = "",
+  val invitedByName: String = "",
+  val acceptedByUserId: String = "",
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+  val tenantRoleEnum: TenantRole get() = TenantRole.fromRaw(role)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class DepartmentRecord(
+  @DocumentId val id: String = "",
+  val departmentId: String = "",
+  val organizationId: String = "",
+  val name: String = "",
+  val description: String = "",
+  val headUserId: String = "",
+  val active: Boolean = true,
+  val createdBy: String = "",
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+data class FirestoreDiagnosticsInfo(
+  val projectId: String = "",
+  val firestoreDatabaseId: String = "",
+  val connected: Boolean = false,
+  val activeOrganizationId: String = "",
+  val activeOrganizationName: String = "",
+  val tenantRole: String = "",
+  val legacyRole: String = "",
+  val membershipVerified: Boolean = false,
+  val message: String = "",
+)
+
+data class OrganizationsMeResponse(
+  val uid: String = "",
+  val email: String = "",
+  val activeOrganizationId: String? = null,
+  val tenantRole: TenantRole = TenantRole.EMPLOYEE,
+  val memberships: List<OrganizationMembership> = emptyList(),
+  val organizations: List<Organization> = emptyList(),
+  val pendingInvitations: List<OrganizationInvitation> = emptyList(),
+)
+
+@Keep
+@IgnoreExtraProperties
 data class UserProfile(
   @DocumentId val id: String = "",
   val userId: String = "",
@@ -104,11 +246,16 @@ data class UserProfile(
   val email: String = "",
   val mobileNumber: String = "",
   val whatsappNumber: String = "",
+  val accountStatus: String = "ACTIVE",
+  val activeOrganizationId: String = "",
+  val organizationIds: List<String> = emptyList(),
+  val isPlatformSuperAdmin: Boolean = false,
   val departmentId: String = "",
   val department: String = "",
   val designation: String = "",
   val skills: List<String> = emptyList(),
   val role: String = UserRole.EMPLOYEE.name,
+  val tenantRole: String = "",
   val reportingManagerId: String = "",
   val reportingManagerName: String = "",
   val managerUids: List<String> = emptyList(),
@@ -127,6 +274,7 @@ data class UserProfile(
   @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
   val roleEnum: UserRole get() = UserRole.fromRaw(role)
+  val tenantRoleEnum: TenantRole get() = TenantRole.fromRaw(tenantRole.ifBlank { role })
   val availabilityEnum: AvailabilityStatus get() = AvailabilityStatus.fromRaw(availabilityStatus)
 }
 
@@ -134,6 +282,7 @@ data class UserProfile(
 @IgnoreExtraProperties
 data class Team(
   @DocumentId val id: String = "",
+  val organizationId: String = "",
   val name: String = "",
   val department: String = "",
   val leaderId: String = "",
@@ -151,6 +300,7 @@ data class Team(
 @IgnoreExtraProperties
 data class TaskItem(
   @DocumentId val id: String = "",
+  val organizationId: String = "",
   val taskCode: String = "",
   val title: String = "",
   val description: String = "",
@@ -196,6 +346,7 @@ data class TaskItem(
 @IgnoreExtraProperties
 data class TaskAssignment(
   @DocumentId val id: String = "",
+  val organizationId: String = "",
   val taskId: String = "",
   val taskCode: String = "",
   val taskTitle: String = "",
@@ -238,6 +389,7 @@ data class TaskAssignment(
 @IgnoreExtraProperties
 data class TaskEvent(
   @DocumentId val id: String = "",
+  val organizationId: String = "",
   val taskId: String = "",
   val taskCode: String = "",
   val assignmentId: String = "",
@@ -254,6 +406,7 @@ data class TaskEvent(
 @IgnoreExtraProperties
 data class WhatsappMessageLog(
   @DocumentId val id: String = "",
+  val organizationId: String = "",
   val taskId: String = "",
   val taskCode: String = "",
   val recipientUserId: String = "",
@@ -280,6 +433,8 @@ data class WhatsappMessageLog(
 @IgnoreExtraProperties
 data class WhatsappConfig(
   @DocumentId val id: String = "whatsappConfig",
+  val organizationId: String = "",
+  val connectionId: String = "default",
   val settingType: String = "WHATSAPP_CONFIG",
   val mode: String = "MOCK_MODE",
   val connectionStatus: String = "MOCK_MODE_DISCONNECTED",
@@ -320,6 +475,7 @@ data class WhatsappTestDispatchResult(
 @IgnoreExtraProperties
 data class RoutingRule(
   @DocumentId val id: String = "",
+  val organizationId: String = "",
   val ruleId: String = "",
   val name: String = "",
   val department: String = "",
@@ -341,6 +497,7 @@ data class RoutingRule(
 @IgnoreExtraProperties
 data class IntegrationSettingsDoc(
   @DocumentId val id: String = "global",
+  val organizationId: String = "",
   val settingType: String = "INTEGRATION_HEALTH",
   val autoAssignMode: Boolean = false,
   val requireManagerVerificationForCompletion: Boolean = true,

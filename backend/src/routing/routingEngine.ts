@@ -1,6 +1,7 @@
 import { Firestore } from "firebase-admin/firestore";
 import {
   AvailabilityStatus,
+  DEFAULT_ORGANIZATION_ID,
   EmployeeDoc,
   IntegrationSettingsDoc,
   RoutingCandidate,
@@ -9,6 +10,7 @@ import {
   UserDoc,
   VoiceTaskExtraction,
 } from "../types";
+import { orgSubCollection } from "../tenant/tenantCollections";
 
 interface NormalizedEmployee {
   employeeId: string;
@@ -72,46 +74,113 @@ function matchRoutingRule(
   return bestRule;
 }
 
-export async function loadNormalizedDirectory(db: Firestore): Promise<{
+export async function loadNormalizedDirectory(
+  db: Firestore,
+  organizationId: string = DEFAULT_ORGANIZATION_ID
+): Promise<{
   employees: NormalizedEmployee[];
   rules: RoutingRuleDoc[];
   integrationSettings: IntegrationSettingsDoc | null;
 }> {
-  const [empSnap, userSnap, ruleSnap, settingsSnap] = await Promise.all([
-    db.collection("employees").get(),
-    db.collection("users").get(),
-    db.collection("routingRules").get(),
-    db.collection("integrationSettings").doc("global").get(),
+  const [orgEmpSnap, orgMemSnap, orgRuleSnap, orgSettingsSnap] = await Promise.all([
+    orgSubCollection(db, organizationId, "employees").get(),
+    orgSubCollection(db, organizationId, "members").get(),
+    orgSubCollection(db, organizationId, "routingRules").get(),
+    orgSubCollection(db, organizationId, "settings").doc("integration").get(),
   ]);
 
   const byUserId = new Map<string, NormalizedEmployee>();
 
-  for (const doc of userSnap.docs) {
-    const u = doc.data() as UserDoc;
-    const uid = u.userId || doc.id;
+  // For org_funscholar only, merge legacy root records if org-scoped subcollections are empty
+  if (
+    organizationId === DEFAULT_ORGANIZATION_ID &&
+    orgEmpSnap.empty &&
+    orgMemSnap.empty
+  ) {
+    const [empSnap, userSnap, ruleSnap, settingsSnap] = await Promise.all([
+      db.collection("employees").get(),
+      db.collection("users").get(),
+      db.collection("routingRules").get(),
+      db.collection("integrationSettings").doc("global").get(),
+    ]);
+
+    for (const doc of userSnap.docs) {
+      const u = doc.data() as UserDoc;
+      const uid = u.userId || doc.id;
+      byUserId.set(uid, {
+        employeeId: uid,
+        userId: uid,
+        employeeCode: u.employeeCode || uid,
+        fullName: u.name || "",
+        department: u.department || "",
+        designation: u.designation || "",
+        skills: u.skills || [],
+        whatsappNumber: u.whatsappNumber || "",
+        active: Boolean(u.active),
+        availabilityStatus: u.availabilityStatus || "AVAILABLE",
+        currentOpenTaskCount: u.currentOpenTaskCount ?? 0,
+      });
+    }
+
+    for (const doc of empSnap.docs) {
+      const e = doc.data() as EmployeeDoc;
+      const uid = e.userId || doc.id;
+      const prev = byUserId.get(uid);
+      byUserId.set(uid, {
+        employeeId: e.employeeId || doc.id,
+        userId: uid,
+        employeeCode: e.employeeId || prev?.employeeCode || uid,
+        fullName: e.fullName || prev?.fullName || "",
+        department: e.department || prev?.department || "",
+        designation: e.designation || prev?.designation || "",
+        skills: e.skills?.length ? e.skills : prev?.skills || [],
+        whatsappNumber: e.whatsappNumber || prev?.whatsappNumber || "",
+        active: e.active,
+        availabilityStatus: e.availabilityStatus || prev?.availabilityStatus || "AVAILABLE",
+        currentOpenTaskCount: e.currentOpenTaskCount ?? prev?.currentOpenTaskCount ?? 0,
+      });
+    }
+
+    const rules = ruleSnap.docs.map((d) => ({
+      ...(d.data() as RoutingRuleDoc),
+      ruleId: (d.data() as RoutingRuleDoc).ruleId || d.id,
+    }));
+
+    return {
+      employees: Array.from(byUserId.values()),
+      rules,
+      integrationSettings: settingsSnap.exists
+        ? (settingsSnap.data() as IntegrationSettingsDoc)
+        : null,
+    };
+  }
+
+  for (const doc of orgMemSnap.docs) {
+    const m = doc.data() as Record<string, unknown>;
+    const uid = String(m.userId || doc.id);
     byUserId.set(uid, {
       employeeId: uid,
       userId: uid,
-      employeeCode: u.employeeCode || uid,
-      fullName: u.name || "",
-      department: u.department || "",
-      designation: u.designation || "",
-      skills: u.skills || [],
-      whatsappNumber: u.whatsappNumber || "",
-      active: Boolean(u.active),
-      availabilityStatus: u.availabilityStatus || "AVAILABLE",
-      currentOpenTaskCount: u.currentOpenTaskCount ?? 0,
+      employeeCode: uid,
+      fullName: String(m.displayName || m.email || ""),
+      department: String(m.department || ""),
+      designation: "",
+      skills: [],
+      whatsappNumber: "",
+      active: Boolean(m.active !== false),
+      availabilityStatus: "AVAILABLE",
+      currentOpenTaskCount: 0,
     });
   }
 
-  for (const doc of empSnap.docs) {
+  for (const doc of orgEmpSnap.docs) {
     const e = doc.data() as EmployeeDoc;
     const uid = e.userId || doc.id;
     const prev = byUserId.get(uid);
     byUserId.set(uid, {
       employeeId: e.employeeId || doc.id,
       userId: uid,
-      employeeCode: e.employeeId || prev?.employeeCode || uid,
+      employeeCode: e.employeeCode || e.employeeId || prev?.employeeCode || uid,
       fullName: e.fullName || prev?.fullName || "",
       department: e.department || prev?.department || "",
       designation: e.designation || prev?.designation || "",
@@ -123,13 +192,13 @@ export async function loadNormalizedDirectory(db: Firestore): Promise<{
     });
   }
 
-  const rules = ruleSnap.docs.map((d) => ({
+  const rules = orgRuleSnap.docs.map((d) => ({
     ...(d.data() as RoutingRuleDoc),
     ruleId: (d.data() as RoutingRuleDoc).ruleId || d.id,
   }));
 
-  const integrationSettings = settingsSnap.exists
-    ? (settingsSnap.data() as IntegrationSettingsDoc)
+  const integrationSettings = orgSettingsSnap.exists
+    ? (orgSettingsSnap.data() as IntegrationSettingsDoc)
     : null;
 
   return {
@@ -171,7 +240,6 @@ export function evaluateRoutingCandidates(params: {
     const warnings: string[] = [];
     let score = 0;
 
-    // 1. Explicit name mention check
     if (spokenName) {
       const fullLower = normalizeToken(emp.fullName);
       const parts = fullLower.split(/\s+/).filter(Boolean);
@@ -184,10 +252,9 @@ export function evaluateRoutingCandidates(params: {
       }
     }
 
-    // 2. Availability gate / penalty
     if (emp.availabilityStatus === "ON_LEAVE" || emp.availabilityStatus === "OFFLINE") {
       if (!spokenName || score < 80) {
-        continue; // Never recommend unavailable staff unless explicitly named with warning
+        continue;
       }
       warnings.push(`Currently ${emp.availabilityStatus}`);
       score -= 30;
@@ -201,13 +268,11 @@ export function evaluateRoutingCandidates(params: {
       warnings.push("Marked BUSY");
     }
 
-    // 3. Routing Rule preferred employee
     if (preferredSet.has(emp.userId) || preferredSet.has(emp.employeeId)) {
       score += 40;
       reasons.push(`Preferred in rule "${matchedRule?.name}"`);
     }
 
-    // 4. Department match
     const empDept = normalizeToken(emp.department);
     if (effectiveDept && empDept === effectiveDept) {
       score += 35;
@@ -216,7 +281,6 @@ export function evaluateRoutingCandidates(params: {
       score -= 10;
     }
 
-    // 5. Designation match
     const empDesig = normalizeToken(emp.designation);
     if (
       effectiveDesig &&
@@ -229,7 +293,6 @@ export function evaluateRoutingCandidates(params: {
       reasons.push(`Designation: ${emp.designation}`);
     }
 
-    // 6. Skill overlap
     const empSkillsLower = emp.skills.map(normalizeToken);
     const matchedSkills = effectiveSkills.filter((sk) =>
       empSkillsLower.some((es) => es === sk || es.includes(sk) || sk.includes(es))
@@ -239,7 +302,6 @@ export function evaluateRoutingCandidates(params: {
       reasons.push(`Skills: ${matchedSkills.join(", ")}`);
     }
 
-    // 7. Workload balancing
     const openCount = emp.currentOpenTaskCount || 0;
     if (openCount >= maxWorkload) {
       score -= 25;

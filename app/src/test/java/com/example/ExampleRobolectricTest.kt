@@ -238,6 +238,43 @@ class ExampleRobolectricTest {
   }
 
   @Test
+  fun `whatsappSettingsScreen does not show backend connected before health check succeeds`() {
+    val admin = UserProfile(
+      id = "admin_1",
+      userId = "admin_1",
+      name = "Funscholar Admin",
+      email = "info@funscholar.com",
+      whatsappNumber = "+919876543210",
+      role = UserRole.ADMIN.name,
+    )
+    composeTestRule.setContent {
+      FunscholarTheme {
+        WhatsappSettingsScreen(
+          profile = admin,
+          previewRoleOverride = null,
+          config = WhatsappConfig(
+            mode = "MOCK_MODE",
+            backendServiceUrl = "https://funscholar-whatsapp-backend-yrxihegqaa-el.a.run.app",
+          ),
+          messages = emptyList(),
+          isBusy = false,
+          onSetPreviewRole = {},
+          onSaveOwnProfile = { _, _, _, _, _ -> },
+          onSaveWhatsappConfig = { _, _, _, _ -> },
+          onCheckBackendHealth = {},
+          onSendTestMessage = { _, _ -> },
+          onSignOut = {},
+          integrationHealth = null,
+          integrationError = "Network timeout",
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("wa_backend_connection"))
+    composeTestRule.onNodeWithText("CONNECTION_FAILED").assertIsDisplayed()
+  }
+
+  @Test
   fun `voiceTaskConfirmScreen displays transcript, routing candidate, and confirm edit cancel buttons`() {
     val draft = com.example.model.VoiceTaskDraftResult(
       draftId = "draft_ui_1",

@@ -3,11 +3,11 @@ import { createGeminiTaskService } from "./ai/geminiService";
 import { createSpeechToTextService } from "./ai/speechService";
 import { createApp } from "./app";
 import { loadConfig } from "./config";
-import { initFirebaseServices } from "./firebase";
+import { initFirebaseServices, verifyFirestoreDiagnostics } from "./firebase";
 import { createWhatsAppProvider } from "./whatsapp/provider";
 import { FunscholarWhatsAppService } from "./whatsapp/service";
 
-function main(): void {
+async function main(): Promise<void> {
   const config = loadConfig(process.env);
   const firebase = initFirebaseServices(config);
   const provider = createWhatsAppProvider(config);
@@ -31,6 +31,8 @@ function main(): void {
     audioProcessor,
   });
 
+  const diagnostics = await verifyFirestoreDiagnostics(firebase, config);
+
   app.listen(config.port, () => {
     // Log only non-secret operational metadata
     console.log(
@@ -40,10 +42,13 @@ function main(): void {
         providerMode: provider.mode,
         asrMode: speechService.mode,
         geminiMode: geminiService.mode,
-        firestoreDatabaseId: config.firestoreDatabaseId,
+        projectId: diagnostics.projectId,
+        firestoreDatabaseId: diagnostics.firestoreDatabaseId,
+        firestoreConnected: diagnostics.connected,
+        serviceAccountEmail: diagnostics.serviceAccountEmail,
       })
     );
   });
 }
 
-main();
+void main();

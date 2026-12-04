@@ -40,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,10 +50,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.filled.Apartment
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.Sync
+import com.example.data.FunscholarRepository
 import com.example.model.DateFormatUtils
+import com.example.model.FirestoreDiagnosticsInfo
 import com.example.model.IntegrationHealthReport
 import com.example.model.IntegrationSettingsDoc
+import com.example.model.Organization
 import com.example.model.PhoneFormatUtils
+import com.example.model.SyncStatus
+import com.example.model.TenantRole
 import com.example.model.UserProfile
 import com.example.model.UserRole
 import com.example.model.WhatsappConfig
@@ -61,6 +71,7 @@ import com.example.model.WhatsappTestDispatchResult
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.MockModeBanner
 import com.example.ui.components.RoleBadge
+import com.example.ui.components.SyncStatusPill
 import com.example.ui.theme.StatusDanger
 import com.example.ui.theme.StatusDangerContainer
 import com.example.ui.theme.StatusSuccess
@@ -86,9 +97,20 @@ fun WhatsappSettingsScreen(
   integrationHealth: IntegrationHealthReport? = null,
   lastTestDispatch: WhatsappTestDispatchResult? = null,
   integrationError: String? = null,
+  activeOrganization: Organization? = null,
+  activeOrganizationId: String = "",
+  activeTenantRole: TenantRole = TenantRole.EMPLOYEE,
+  organizationCount: Int = 0,
+  syncStatus: SyncStatus = SyncStatus.IDLE,
+  firestoreDatabaseId: String = "",
+  diagnosticsInfo: FirestoreDiagnosticsInfo? = null,
+  onOpenOrgSwitcher: () -> Unit = {},
+  onOpenInviteMember: () -> Unit = {},
+  onRunFirestoreDiagnostics: () -> Unit = {},
+  onMigrateLegacyData: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
-  val isAdmin = profile.roleEnum == UserRole.ADMIN
+  val isAdmin = activeTenantRole.isOrgAdmin || profile.roleEnum == UserRole.ADMIN
   var myName by remember(profile.name) { mutableStateOf(profile.name) }
   var myMobile by remember(profile.mobileNumber) { mutableStateOf(profile.mobileNumber) }
   var myWhatsapp by remember(profile.whatsappNumber) { mutableStateOf(profile.whatsappNumber) }
@@ -118,14 +140,21 @@ fun WhatsappSettingsScreen(
   val deliveredOrSent = messages.count { it.deliveryStatus in setOf("SENT", "DELIVERED", "READ") }
   val failedLogs = messages.filter { it.deliveryStatus.startsWith("FAILED") }
 
-  val backendStatus = integrationHealth?.backendStatus
-    ?: if (config.backendServiceUrl.isBlank()) "NOT_CONFIGURED" else "NOT_CHECKED"
+  val backendStatus = when {
+    config.backendServiceUrl.isBlank() && backendUrl.isBlank() -> "NOT_CONFIGURED"
+    integrationHealth != null ->
+      if (integrationHealth.backendStatus.equals("OK", ignoreCase = true)) "CONNECTED (OK)"
+      else integrationHealth.backendStatus
+    !integrationError.isNullOrBlank() -> "CONNECTION_FAILED"
+    else -> "NOT_CHECKED"
+  }
   val firebaseStatus = integrationHealth?.firebaseStatus ?: integrationSettings.firebaseStatus
   val waConnStatus = integrationHealth?.whatsappConnectionStatus ?: config.connectionStatus
   val graphVersionSuffix = integrationHealth?.graphApiVersion?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
   val waGraphApiStatus = "${integrationHealth?.providerMode ?: config.mode} • $waConnStatus$graphVersionSuffix"
   val phoneNumberIdConfigStatus = when {
-    integrationHealth == null -> if (config.backendServiceUrl.isBlank()) "NOT_CONFIGURED" else "NOT_CHECKED"
+    config.backendServiceUrl.isBlank() && backendUrl.isBlank() -> "NOT_CONFIGURED"
+    integrationHealth == null -> "NOT_CHECKED"
     integrationHealth.phoneNumberIdConfigured ->
       if (integrationHealth.businessPhoneDisplay.isNotBlank()) "CONFIGURED (${integrationHealth.businessPhoneDisplay})"
       else "CONFIGURED"
@@ -167,10 +196,22 @@ fun WhatsappSettingsScreen(
     ?: ""
   val hasRealDeliveredOrSent = activeDeliveryStatus in setOf("SENT", "DELIVERED", "READ") || deliveredOrSent > 0
   val overallConnectionLabel = when {
-    config.mode != "LIVE" && integrationHealth?.providerMode != "LIVE" -> "MOCK_MODE (Configure Meta secrets on Cloud Run)"
+    config.backendServiceUrl.isBlank() && backendUrl.isBlank() -> "BACKEND_URL_NOT_CONFIGURED"
+    integrationHealth == null && !integrationError.isNullOrBlank() -> "BACKEND_UNREACHABLE"
+    integrationHealth == null -> "HEALTH_NOT_CHECKED (Tap Refresh Health)"
+    integrationHealth.providerMode != "LIVE" -> "MOCK_MODE (Configure Meta secrets in Cloud Run Secret Manager)"
     !webhookVerified && webhookStatus != "CONNECTED" -> "AWAITING_WEBHOOK_VERIFICATION"
     !hasRealDeliveredOrSent -> "WEBHOOK_VERIFIED • SEND TEST TO COMPLETE"
     else -> "CONNECTED"
+  }
+
+  var autoCheckedUrl by remember { mutableStateOf<String?>(null) }
+  LaunchedEffect(isAdmin, config.backendServiceUrl) {
+    val saved = config.backendServiceUrl.trim()
+    if (isAdmin && saved.isNotBlank() && integrationHealth == null && !isBusy && autoCheckedUrl != saved) {
+      autoCheckedUrl = saved
+      onCheckBackendHealth(saved)
+    }
   }
 
   LazyColumn(
@@ -190,6 +231,115 @@ fun WhatsappSettingsScreen(
         )
         if (isAdmin) {
           MockModeBanner(config = config)
+        }
+      }
+    }
+
+    // Workspace & Multi-Tenant Firestore Persistence Card
+    item {
+      Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier
+          .widthIn(max = 760.dp)
+          .fillMaxWidth()
+          .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large),
+      ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+              Icon(Icons.Default.Apartment, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+              Spacer(Modifier.width(8.dp))
+              Text("Organization & Firestore Persistence", style = MaterialTheme.typography.titleMedium)
+            }
+            SyncStatusPill(syncStatus = syncStatus)
+          }
+
+          StatusRow(
+            label = "Active Organization",
+            value = activeOrganization?.name?.ifBlank { activeOrganizationId }
+              ?: activeOrganizationId.ifBlank { "Not Selected" },
+            modifier = Modifier.testTag("settings_active_org_name"),
+          )
+          StatusRow("Organization ID", activeOrganizationId.ifBlank { "—" })
+          StatusRow("Your Workspace Role", activeTenantRole.label)
+          StatusRow("Workspaces Joined", organizationCount.toString())
+          if (firestoreDatabaseId.isNotBlank()) {
+            StatusRow("Firestore Database", firestoreDatabaseId)
+          }
+
+          if (diagnosticsInfo != null) {
+            HorizontalDivider()
+            StatusRow(
+              label = "Firestore Connectivity",
+              value = if (diagnosticsInfo.connected) "CONNECTED" else "DISCONNECTED",
+              highlightDanger = !diagnosticsInfo.connected,
+            )
+            StatusRow(
+              label = "Membership Check",
+              value = if (diagnosticsInfo.membershipVerified) "VERIFIED (${diagnosticsInfo.tenantRole})" else "UNVERIFIED",
+              highlightDanger = !diagnosticsInfo.membershipVerified,
+            )
+            if (diagnosticsInfo.message.isNotBlank()) {
+              Text(
+                text = diagnosticsInfo.message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            OutlinedButton(
+              onClick = onOpenOrgSwitcher,
+              enabled = !isBusy,
+              modifier = Modifier.height(48.dp).testTag("open_org_switcher_button"),
+            ) {
+              Icon(Icons.Default.Apartment, contentDescription = null)
+              Spacer(Modifier.width(6.dp))
+              Text("Switch / Create Org")
+            }
+            if (isAdmin && activeOrganizationId.isNotBlank()) {
+              Button(
+                onClick = onOpenInviteMember,
+                enabled = !isBusy,
+                modifier = Modifier.height(48.dp).testTag("open_invite_member_button"),
+              ) {
+                Icon(Icons.Default.GroupAdd, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("Invite Member")
+              }
+            }
+            OutlinedButton(
+              onClick = onRunFirestoreDiagnostics,
+              enabled = !isBusy,
+              modifier = Modifier.height(48.dp).testTag("run_firestore_diagnostics_button"),
+            ) {
+              Icon(Icons.Default.CloudDone, contentDescription = null)
+              Spacer(Modifier.width(6.dp))
+              Text("Verify Firestore")
+            }
+            if (activeOrganizationId == FunscholarRepository.DEFAULT_ORGANIZATION_ID &&
+              activeTenantRole == TenantRole.ORGANIZATION_OWNER
+            ) {
+              OutlinedButton(
+                onClick = onMigrateLegacyData,
+                enabled = !isBusy,
+                modifier = Modifier.height(48.dp).testTag("migrate_legacy_data_button"),
+              ) {
+                Icon(Icons.Default.Sync, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("Sync Legacy Data")
+              }
+            }
+          }
         }
       }
     }
@@ -305,7 +455,7 @@ fun WhatsappSettingsScreen(
     }
 
     // Admin-only Role Preview Switcher
-    if (profile.roleEnum == UserRole.ADMIN) {
+    if (activeTenantRole.isOrgAdmin) {
       item {
         Card(
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -356,7 +506,12 @@ fun WhatsappSettingsScreen(
             }
 
             StatusRow("Connection Status", overallConnectionLabel, modifier = Modifier.testTag("wa_connection_status"))
-            StatusRow("Backend Connection", backendStatus, modifier = Modifier.testTag("wa_backend_connection"))
+            StatusRow(
+              "Backend Connection",
+              backendStatus,
+              highlightDanger = backendStatus == "CONNECTION_FAILED",
+              modifier = Modifier.testTag("wa_backend_connection"),
+            )
             StatusRow("Firebase Connection", firebaseStatus, modifier = Modifier.testTag("wa_firebase_connection"))
             StatusRow("WhatsApp Graph API Status", waGraphApiStatus, modifier = Modifier.testTag("wa_graph_api_status"))
             StatusRow(
@@ -436,7 +591,8 @@ fun WhatsappSettingsScreen(
               value = backendUrl,
               onValueChange = { backendUrl = it },
               label = { Text("Cloud Run Backend Service URL") },
-              placeholder = { Text("https://funscholar-whatsapp-backend-xxxx.run.app") },
+              placeholder = { Text("https://funscholar-whatsapp-backend-yrxihegqaa-el.a.run.app") },
+              supportingText = { Text("Saved persistently on device (DataStore) & synced to Firestore") },
               singleLine = true,
               modifier = Modifier.fillMaxWidth().testTag("backend_url_input"),
             )
@@ -603,7 +759,7 @@ private fun StatusRow(
     Spacer(Modifier.width(12.dp))
     val valueColor = when {
       highlightDanger -> StatusDanger
-      value == "OK" || value == "CONNECTED" || value.startsWith("CONFIGURED") || value.contains("ACTIVE", true) || value in setOf("SENT", "DELIVERED", "READ") -> StatusSuccess
+      value == "OK" || value.startsWith("CONNECTED") || value.startsWith("CONFIGURED") || value.contains("ACTIVE", true) || value in setOf("SENT", "DELIVERED", "READ") -> StatusSuccess
       else -> MaterialTheme.colorScheme.onSurface
     }
     Text(value, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = valueColor)

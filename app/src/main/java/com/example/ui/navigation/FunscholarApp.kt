@@ -1,22 +1,30 @@
 package com.example.ui.navigation
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Assignment
+import androidx.compose.material.icons.filled.Apartment
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -26,6 +34,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -46,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -60,25 +70,26 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.R
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
-import androidx.compose.material3.Button
-import androidx.compose.material3.OutlinedButton
 import com.example.auth.AuthFeatureFlags
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.signOut
+import com.example.data.BackendPreferencesStore
 import com.example.data.FunscholarRepository
+import com.example.model.IntegrationSettingsDoc
 import com.example.model.UiState
 import com.example.model.UserProfile
 import com.example.model.UserRole
 import com.example.model.WhatsappConfig
-import com.example.model.IntegrationSettingsDoc
 import com.example.ui.components.ErrorBannerCard
+import com.example.ui.components.PersistenceErrorBanner
+import com.example.ui.components.SyncStatusPill
 import com.example.ui.screens.AdminDashboardScreen
 import com.example.ui.screens.CreateTaskScreen
 import com.example.ui.screens.EmployeeDashboardScreen
 import com.example.ui.screens.EmployeesScreen
+import com.example.ui.screens.InviteMemberDialog
 import com.example.ui.screens.LoginScreen
+import com.example.ui.screens.OrganizationSwitcherDialog
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.RoutingRulesScreen
 import com.example.ui.screens.TaskDetailScreen
@@ -86,6 +97,7 @@ import com.example.ui.screens.TasksScreen
 import com.example.ui.screens.TeamsScreen
 import com.example.ui.screens.VoiceTaskConfirmScreen
 import com.example.ui.screens.WhatsappSettingsScreen
+import com.example.ui.screens.WorkspaceOnboardingScreen
 import com.example.viewmodel.FunscholarViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -218,7 +230,11 @@ private fun AuthenticatedWorkspace(
         val app = checkNotNull(this[APPLICATION_KEY]) { "APPLICATION_KEY missing" }
         val dbId = app.getString(R.string.firestore_database_id)
         val db = FirebaseFirestore.getInstance(dbId)
-        FunscholarViewModel(FunscholarRepository(db), currentUserId)
+        val prefsStore = BackendPreferencesStore(app.applicationContext)
+        FunscholarViewModel(
+          repository = FunscholarRepository(db = db, backendPreferencesStore = prefsStore),
+          currentUserId = currentUserId,
+        )
       }
     },
   )
@@ -226,6 +242,17 @@ private fun AuthenticatedWorkspace(
   val profileState by viewModel.currentUserState.collectAsStateWithLifecycle()
   val unauthorizedError by viewModel.unauthorizedError.collectAsStateWithLifecycle()
   val effectiveRole by viewModel.effectiveRole.collectAsStateWithLifecycle()
+  val isWorkspaceLoading by viewModel.isWorkspaceLoading.collectAsStateWithLifecycle()
+  val memberships by viewModel.memberships.collectAsStateWithLifecycle()
+  val organizations by viewModel.organizations.collectAsStateWithLifecycle()
+  val pendingInvitations by viewModel.pendingInvitations.collectAsStateWithLifecycle()
+  val activeOrganizationId by viewModel.activeOrganizationId.collectAsStateWithLifecycle()
+  val activeOrganization by viewModel.activeOrganization.collectAsStateWithLifecycle()
+  val activeTenantRole by viewModel.activeTenantRole.collectAsStateWithLifecycle()
+  val needsOrganizationSetup by viewModel.needsOrganizationSetup.collectAsStateWithLifecycle()
+  val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
+  val persistenceError by viewModel.persistenceError.collectAsStateWithLifecycle()
+  val diagnosticsInfo by viewModel.diagnosticsInfo.collectAsStateWithLifecycle()
 
   LaunchedEffect(unauthorizedError) {
     val msg = unauthorizedError
@@ -250,6 +277,9 @@ private fun AuthenticatedWorkspace(
   val lastTestDispatch by viewModel.lastTestDispatch.collectAsStateWithLifecycle()
   val whatsappIntegrationError by viewModel.whatsappIntegrationError.collectAsStateWithLifecycle()
   val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+
+  var showOrgSwitcherDialog by remember { mutableStateOf(false) }
+  var showInviteDialog by remember { mutableStateOf(false) }
 
   val snackbarHostState = remember { SnackbarHostState() }
   LaunchedEffect(Unit) {
@@ -304,7 +334,10 @@ private fun AuthenticatedWorkspace(
     currentRoute != AppRoutes.ROUTE_ROUTING_RULES &&
     !currentRoute.startsWith("task_detail/")
 
-  if (unauthorizedError != null || (profileState is UiState.Loading && profile == null)) {
+  val waitingForWorkspace = profile == null ||
+    (isWorkspaceLoading && memberships.isEmpty() && activeOrganizationId.isBlank())
+
+  if (unauthorizedError != null || (profileState is UiState.Loading && profile == null) || (profileState is UiState.Success && waitingForWorkspace)) {
     Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
       Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         CircularProgressIndicator()
@@ -337,6 +370,38 @@ private fun AuthenticatedWorkspace(
 
   val activeProfile = profile ?: UserProfile(id = currentUserId, userId = currentUserId)
 
+  if (needsOrganizationSetup) {
+    Box(modifier = Modifier.fillMaxSize()) {
+      WorkspaceOnboardingScreen(
+        profile = activeProfile,
+        pendingInvitations = pendingInvitations,
+        isBusy = isBusy,
+        onCreateOrganization = { orgName, ownerName, wa ->
+          viewModel.createOrganization(orgName, ownerName, wa)
+        },
+        onAcceptInvitation = { inv ->
+          viewModel.acceptInvitation(inv)
+        },
+        onRefreshInvitations = viewModel::refreshWorkspace,
+        onSignOut = onSignOutRequested,
+      )
+      if (persistenceError != null) {
+        PersistenceErrorBanner(
+          message = persistenceError!!,
+          onDismiss = viewModel::clearPersistenceError,
+          modifier = Modifier
+            .align(Alignment.TopCenter)
+            .padding(16.dp),
+        )
+      }
+      SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier.align(Alignment.BottomCenter),
+      )
+    }
+    return
+  }
+
   BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     val useNavRail = maxWidth >= 720.dp
 
@@ -368,18 +433,55 @@ private fun AuthenticatedWorkspace(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
           if (showChromeBar) {
+            val activeOrgLabel = activeOrganization?.name?.ifBlank { activeOrganizationId }
+              ?: activeOrganizationId.ifBlank { "Workspace" }
             TopAppBar(
               title = {
-                Text(
-                  text = "Task Manager",
-                  style = MaterialTheme.typography.titleLarge,
-                )
+                Column(
+                  modifier = Modifier
+                    .clickable { showOrgSwitcherDialog = true }
+                    .padding(vertical = 4.dp)
+                    .testTag("topbar_org_switcher"),
+                ) {
+                  Text(
+                    text = "Task Manager",
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                      imageVector = Icons.Default.Apartment,
+                      contentDescription = "Active organization",
+                      tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                      modifier = Modifier.size(13.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                      text = activeOrgLabel,
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(
+                      imageVector = Icons.Default.ArrowDropDown,
+                      contentDescription = "Switch organization",
+                      tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                      modifier = Modifier.size(16.dp),
+                    )
+                  }
+                }
               },
               colors = TopAppBarDefaults.topAppBarColors(
                 containerColor = MaterialTheme.colorScheme.surface,
                 titleContentColor = MaterialTheme.colorScheme.primary,
               ),
               actions = {
+                SyncStatusPill(
+                  syncStatus = syncStatus,
+                  modifier = Modifier.padding(end = 4.dp),
+                )
                 if (effectiveRole == UserRole.ADMIN) {
                   IconButton(onClick = { navController.navigate(AppRoutes.ROUTE_TEAMS) }) {
                     Icon(Icons.Default.Groups, contentDescription = "Teams Management")
@@ -415,6 +517,14 @@ private fun AuthenticatedWorkspace(
         modifier = Modifier.weight(1f),
       ) { innerPadding ->
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+          if (persistenceError != null) {
+            PersistenceErrorBanner(
+              message = persistenceError!!,
+              onDismiss = viewModel::clearPersistenceError,
+              modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+          }
+
           // Surface any stream error cleanly without crashing
           val firstStreamError = listOfNotNull(
             (tasksState as? UiState.Error)?.message,
@@ -444,6 +554,7 @@ private fun AuthenticatedWorkspace(
                   onOpenTaskDetail = { taskId ->
                     navController.navigate(AppRoutes.taskDetail(taskId))
                   },
+                  organizationName = activeOrganization?.name.orEmpty(),
                 )
               } else {
                 val adminMetrics = remember(users, teams, tasks, assignments) {
@@ -479,6 +590,8 @@ private fun AuthenticatedWorkspace(
                   },
                   onClearVoiceError = viewModel::clearVoiceProcessingError,
                   onOpenRoutingRules = { navController.navigate(AppRoutes.ROUTE_ROUTING_RULES) },
+                  organizationName = activeOrganization?.name.orEmpty(),
+                  tenantRole = activeTenantRole,
                 )
               }
             }
@@ -557,6 +670,7 @@ private fun AuthenticatedWorkspace(
             }
 
             composable(AppRoutes.ROUTE_SETTINGS) {
+              val dbId = remember(context) { context.getString(R.string.firestore_database_id) }
               WhatsappSettingsScreen(
                 profile = activeProfile,
                 previewRoleOverride = previewOverride,
@@ -577,6 +691,17 @@ private fun AuthenticatedWorkspace(
                 integrationHealth = integrationHealth,
                 lastTestDispatch = lastTestDispatch,
                 integrationError = whatsappIntegrationError,
+                activeOrganization = activeOrganization,
+                activeOrganizationId = activeOrganizationId,
+                activeTenantRole = activeTenantRole,
+                organizationCount = organizations.size,
+                syncStatus = syncStatus,
+                firestoreDatabaseId = dbId,
+                diagnosticsInfo = diagnosticsInfo,
+                onOpenOrgSwitcher = { showOrgSwitcherDialog = true },
+                onOpenInviteMember = { showInviteDialog = true },
+                onRunFirestoreDiagnostics = { viewModel.runFirestoreDiagnostics(dbId) },
+                onMigrateLegacyData = viewModel::migrateLegacyData,
               )
             }
 
@@ -712,12 +837,47 @@ private fun AuthenticatedWorkspace(
                 onUploadEvidence = { uri, onUploaded ->
                   viewModel.uploadFile(uri, "task_evidence", context.contentResolver, onUploaded)
                 },
-                isBackendConfigured = waConfig.backendServiceUrl.isNotBlank() && waConfig.mode == "LIVE",
+                isBackendConfigured = waConfig.backendServiceUrl.isNotBlank() &&
+                  (integrationHealth?.providerMode == "LIVE" || waConfig.mode == "LIVE"),
               )
             }
           }
         }
       }
     }
+  }
+
+  if (showOrgSwitcherDialog) {
+    OrganizationSwitcherDialog(
+      organizations = organizations,
+      memberships = memberships,
+      activeOrganizationId = activeOrganizationId,
+      profile = activeProfile,
+      isBusy = isBusy,
+      onSelectOrganization = { orgId -> viewModel.switchOrganization(orgId) },
+      onCreateOrganization = { orgName, ownerName, wa ->
+        viewModel.createOrganization(orgName, ownerName, wa)
+      },
+      onDismiss = { showOrgSwitcherDialog = false },
+    )
+  }
+
+  if (showInviteDialog) {
+    InviteMemberDialog(
+      organizationName = activeOrganization?.name?.ifBlank { activeOrganizationId } ?: "Workspace",
+      departments = departments,
+      isBusy = isBusy,
+      onSendInvite = { email, name, wa, role, dept ->
+        viewModel.inviteMember(
+          inviteEmail = email,
+          inviteName = name,
+          whatsappNumber = wa,
+          role = role,
+          department = dept,
+          onSuccess = { showInviteDialog = false },
+        )
+      },
+      onDismiss = { showInviteDialog = false },
+    )
   }
 }

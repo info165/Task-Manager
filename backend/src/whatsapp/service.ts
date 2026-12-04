@@ -11,6 +11,7 @@ import { AppConfig } from "../config";
 import { FirebaseServices } from "../firebase";
 import {
   CommandVerb,
+  DEFAULT_ORGANIZATION_ID,
   IntegrationSettingsDoc,
   MetaWebhookPayload,
   ParsedCommand,
@@ -21,6 +22,12 @@ import {
   UserDoc,
   WhatsAppIntentClassification,
 } from "../types";
+import {
+  getOrgScopedAssignment,
+  getOrgScopedTask,
+  listOrgScopedAssignmentsForTask,
+  orgSubCollection,
+} from "../tenant/tenantCollections";
 import { normalizePhoneToE164, parseWhatsAppCommand } from "./commandParser";
 import { DispatchResult, HealthCheckResult, WhatsAppProvider } from "./provider";
 import {
@@ -165,6 +172,7 @@ export class FunscholarWhatsAppService {
   }
 
   private async logWhatsAppMessage(params: {
+    organizationId?: string;
     taskId: string;
     taskCode: string;
     assignmentId?: string;
@@ -186,10 +194,12 @@ export class FunscholarWhatsAppService {
     viewerUids: string[];
   }): Promise<string> {
     const id = `wa_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    const orgId = params.organizationId || DEFAULT_ORGANIZATION_ID;
     await this.db
       .collection("whatsappMessages")
       .doc(id)
       .set({
+        organizationId: orgId,
         taskId: params.taskId.slice(0, 128),
         taskCode: params.taskCode.slice(0, 40),
         ...(params.assignmentId ? { assignmentId: params.assignmentId.slice(0, 128) } : {}),
@@ -273,6 +283,7 @@ export class FunscholarWhatsAppService {
   }
 
   private async logTaskEvent(params: {
+    organizationId?: string;
     taskId: string;
     taskCode: string;
     assignmentId: string;
@@ -284,51 +295,85 @@ export class FunscholarWhatsAppService {
     viewerUids: string[];
   }): Promise<void> {
     const id = `evt_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
-    await this.db
-      .collection("taskEvents")
-      .doc(id)
-      .set({
-        taskId: params.taskId.slice(0, 128),
-        taskCode: params.taskCode.slice(0, 40),
-        assignmentId: params.assignmentId.slice(0, 128),
-        actorId: params.actorId.slice(0, 128),
-        actorName: params.actorName.slice(0, 100),
-        actorRole: params.actorRole,
-        eventType: params.eventType.slice(0, 60),
-        message: params.message.slice(0, 1000),
-        viewerUids: Array.from(new Set(params.viewerUids)).slice(0, 80),
-        createdAt: FieldValue.serverTimestamp(),
-      });
+    const orgId = params.organizationId || DEFAULT_ORGANIZATION_ID;
+    const payload = {
+      organizationId: orgId,
+      taskId: params.taskId.slice(0, 128),
+      taskCode: params.taskCode.slice(0, 40),
+      assignmentId: params.assignmentId.slice(0, 128),
+      actorId: params.actorId.slice(0, 128),
+      actorName: params.actorName.slice(0, 100),
+      actorRole: params.actorRole,
+      eventType: params.eventType.slice(0, 60),
+      message: params.message.slice(0, 1000),
+      viewerUids: Array.from(new Set(params.viewerUids)).slice(0, 80),
+      createdAt: FieldValue.serverTimestamp(),
+    };
+    const orgSnap = await this.db.collection("organizations").doc(orgId).get();
+    if (orgSnap.exists) {
+      await orgSubCollection(this.db, orgId, "taskEvents").doc(id).set(payload);
+    } else {
+      await this.db.collection("taskEvents").doc(id).set(payload);
+    }
   }
 
-  async syncEmployeeOpenTaskCount(employeeUid: string): Promise<void> {
+  async syncEmployeeOpenTaskCount(
+    employeeUid: string,
+    organizationId: string = DEFAULT_ORGANIZATION_ID
+  ): Promise<void> {
     if (!employeeUid) return;
     try {
-      const snap = await this.db
-        .collection("taskAssignments")
+      const orgSnap = await orgSubCollection(this.db, organizationId, "taskAssignments")
         .where("employeeId", "==", employeeUid)
         .get();
-      const openCount = snap.docs.filter((d) =>
+      const legacySnap =
+        orgSnap.empty && organizationId === DEFAULT_ORGANIZATION_ID
+          ? await this.db
+              .collection("taskAssignments")
+              .where("employeeId", "==", employeeUid)
+              .get()
+          : null;
+      const docs = orgSnap.empty && legacySnap ? legacySnap.docs : orgSnap.docs;
+      const openCount = docs.filter((d) =>
         isOpenTaskStatus((d.data() as TaskAssignmentDoc).status)
       ).length;
 
       const userRef = this.db.collection("users").doc(employeeUid);
-      const empRef = this.db.collection("employees").doc(employeeUid);
-      const [userSnap, empSnap] = await Promise.all([userRef.get(), empRef.get()]);
+      const rootEmpRef = this.db.collection("employees").doc(employeeUid);
+      const orgEmpRef = orgSubCollection(this.db, organizationId, "employees").doc(employeeUid);
+      const [userSnap, rootEmpSnap, orgEmpSnap] = await Promise.all([
+        userRef.get(),
+        rootEmpRef.get(),
+        orgEmpRef.get(),
+      ]);
       const updates = {
         currentOpenTaskCount: openCount,
         updatedAt: FieldValue.serverTimestamp(),
       };
-      if (userSnap.exists) await userRef.update(updates);
-      if (empSnap.exists) await empRef.update(updates);
+      if (orgEmpSnap.exists) await orgEmpRef.update(updates);
+      if (organizationId === DEFAULT_ORGANIZATION_ID) {
+        if (userSnap.exists) await userRef.update(updates);
+        if (rootEmpSnap.exists) await rootEmpRef.update(updates);
+      }
     } catch {
       // Non-critical denormalized counter refresh
     }
   }
 
-  private async getIntegrationSettings(): Promise<IntegrationSettingsDoc | null> {
-    const snap = await this.db.collection("integrationSettings").doc("global").get();
-    return snap.exists ? (snap.data() as IntegrationSettingsDoc) : null;
+  private async getIntegrationSettings(
+    organizationId: string = DEFAULT_ORGANIZATION_ID
+  ): Promise<IntegrationSettingsDoc | null> {
+    const orgSnap = await orgSubCollection(this.db, organizationId, "settings")
+      .doc("integration")
+      .get();
+    if (orgSnap.exists) {
+      return orgSnap.data() as IntegrationSettingsDoc;
+    }
+    if (organizationId === DEFAULT_ORGANIZATION_ID) {
+      const snap = await this.db.collection("integrationSettings").doc("global").get();
+      return snap.exists ? (snap.data() as IntegrationSettingsDoc) : null;
+    }
+    return null;
   }
 
   private async sendFcmPushIfEligible(
@@ -353,6 +398,7 @@ export class FunscholarWhatsAppService {
    * Explicit Module 10 named API: sends WhatsApp task assignment notification(s).
    */
   async sendWhatsAppTaskAssignment(params: {
+    organizationId?: string;
     taskId: string;
     actorUid: string;
     assignmentIds?: string[];
@@ -364,37 +410,44 @@ export class FunscholarWhatsAppService {
    * Dispatches WhatsApp task assignment notifications to all (or selected) assignees of a task.
    */
   async notifyTaskAssignments(params: {
+    organizationId?: string;
     taskId: string;
     actorUid: string;
     assignmentIds?: string[];
   }): Promise<AssignmentDispatchSummary[]> {
-    const taskSnap = await this.db.collection("tasks").doc(params.taskId).get();
+    const orgId = params.organizationId || DEFAULT_ORGANIZATION_ID;
+    const { snap: taskSnap } = await getOrgScopedTask(this.db, orgId, params.taskId);
     if (!taskSnap.exists) {
       throw new Error(`Task ${params.taskId} not found.`);
     }
     const task = taskSnap.data() as TaskDoc;
 
-    const assignSnap = await this.db
-      .collection("taskAssignments")
-      .where("taskId", "==", params.taskId)
-      .get();
+    const { docs: assignDocs } = await listOrgScopedAssignmentsForTask(
+      this.db,
+      orgId,
+      params.taskId
+    );
 
-    const assignments = assignSnap.docs
+    const assignments = assignDocs
       .filter(
         (d) =>
           !params.assignmentIds ||
           params.assignmentIds.length === 0 ||
           params.assignmentIds.includes(d.id)
       )
-      .map((d) => ({ id: d.id, data: d.data() as TaskAssignmentDoc }));
+      .map((d) => ({ id: d.id, ref: d.ref, data: d.data() as TaskAssignmentDoc }));
 
     const summaries: AssignmentDispatchSummary[] = [];
 
     for (const item of assignments) {
       const a = item.data;
-      const userSnap = await this.db.collection("users").doc(a.employeeId).get();
+      const [userSnap, orgEmpSnap] = await Promise.all([
+        this.db.collection("users").doc(a.employeeId).get(),
+        orgSubCollection(this.db, orgId, "employees").doc(a.employeeId).get(),
+      ]);
       const user = userSnap.exists ? (userSnap.data() as UserDoc) : null;
-      const phone = user?.whatsappNumber || a.employeeWhatsapp || "";
+      const orgEmpPhone = (orgEmpSnap.data()?.whatsappNumber as string | undefined) || "";
+      const phone = user?.whatsappNumber || orgEmpPhone || a.employeeWhatsapp || "";
       const bsuid = user?.whatsappBsuid || null;
       const inWindow = isWithinCustomerServiceWindow(user?.lastWhatsappInboundAt);
 
@@ -417,16 +470,14 @@ export class FunscholarWhatsAppService {
       );
 
       if (dispatchRes.externalMessageId) {
-        await this.db
-          .collection("taskAssignments")
-          .doc(item.id)
-          .update({
-            lastOutgoingMessageId: dispatchRes.externalMessageId.slice(0, 150),
-            updatedAt: FieldValue.serverTimestamp(),
-          });
+        await item.ref.update({
+          lastOutgoingMessageId: dispatchRes.externalMessageId.slice(0, 150),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
       }
 
       await this.logWhatsAppMessage({
+        organizationId: orgId,
         taskId: params.taskId,
         taskCode: a.taskCode,
         assignmentId: item.id,
@@ -446,7 +497,7 @@ export class FunscholarWhatsAppService {
         viewerUids: a.viewerUids,
       });
 
-      await this.syncEmployeeOpenTaskCount(a.employeeId);
+      await this.syncEmployeeOpenTaskCount(a.employeeId, orgId);
 
       await this.sendFcmPushIfEligible(
         user,
@@ -473,6 +524,7 @@ export class FunscholarWhatsAppService {
    * Explicit Module 10 named API: sends WhatsApp reminder for an assignment.
    */
   async sendWhatsAppReminder(params: {
+    organizationId?: string;
     assignmentId: string;
     actorUid: string;
     reminderType: "MANUAL" | "UNACCEPTED" | "PRE_DEADLINE" | "OVERDUE";
@@ -485,13 +537,18 @@ export class FunscholarWhatsAppService {
    * Sends a manual or scheduled reminder for an assignment using overdue_task or task_reminder template.
    */
   async sendReminderForAssignment(params: {
+    organizationId?: string;
     assignmentId: string;
     actorUid: string;
     reminderType: "MANUAL" | "UNACCEPTED" | "PRE_DEADLINE" | "OVERDUE";
     force?: boolean;
   }): Promise<{ sent: boolean; reason?: string; result?: DispatchResult }> {
-    const assignRef = this.db.collection("taskAssignments").doc(params.assignmentId);
-    const assignSnap = await assignRef.get();
+    const orgId = params.organizationId || DEFAULT_ORGANIZATION_ID;
+    const { ref: assignRef, snap: assignSnap } = await getOrgScopedAssignment(
+      this.db,
+      orgId,
+      params.assignmentId
+    );
     if (!assignSnap.exists) {
       return { sent: false, reason: "Assignment not found" };
     }
@@ -527,9 +584,13 @@ export class FunscholarWhatsAppService {
       }
     }
 
-    const userSnap = await this.db.collection("users").doc(a.employeeId).get();
+    const [userSnap, orgEmpSnap] = await Promise.all([
+      this.db.collection("users").doc(a.employeeId).get(),
+      orgSubCollection(this.db, a.organizationId || orgId, "employees").doc(a.employeeId).get(),
+    ]);
     const user = userSnap.exists ? (userSnap.data() as UserDoc) : null;
-    const phone = user?.whatsappNumber || a.employeeWhatsapp || "";
+    const orgEmpPhone = (orgEmpSnap.data()?.whatsappNumber as string | undefined) || "";
+    const phone = user?.whatsappNumber || orgEmpPhone || a.employeeWhatsapp || "";
     const bsuid = user?.whatsappBsuid || null;
     const inWindow = isWithinCustomerServiceWindow(user?.lastWhatsappInboundAt, nowMs);
 
@@ -563,6 +624,7 @@ export class FunscholarWhatsAppService {
     });
 
     await this.logWhatsAppMessage({
+      organizationId: a.organizationId || orgId,
       taskId: a.taskId,
       taskCode: a.taskCode,
       assignmentId: params.assignmentId,
@@ -583,6 +645,7 @@ export class FunscholarWhatsAppService {
     });
 
     await this.logTaskEvent({
+      organizationId: a.organizationId || orgId,
       taskId: a.taskId,
       taskCode: a.taskCode,
       assignmentId: params.assignmentId,
@@ -614,16 +677,26 @@ export class FunscholarWhatsAppService {
     skippedCount: number;
   }> {
     const nowMs = Date.now();
-    const snap = await this.db
-      .collection("taskAssignments")
+    const seenKeys = new Set<string>();
+    const groupSnap = await this.db
+      .collectionGroup("taskAssignments")
       .where("status", "in", ["ASSIGNED", "ACCEPTED", "IN_PROGRESS", "BLOCKED", "REJECTED"])
       .get();
 
     let sentCount = 0;
     let skippedCount = 0;
 
-    for (const doc of snap.docs) {
+    for (const doc of groupSnap.docs) {
       const a = doc.data() as TaskAssignmentDoc;
+      const docOrgId = a.organizationId || DEFAULT_ORGANIZATION_ID;
+      const dedupeKey = `${docOrgId}:${doc.id}`;
+      // Prefer org-scoped path over legacy root duplicate if both exist
+      const isOrgScopedPath = doc.ref.path.startsWith("organizations/");
+      if (seenKeys.has(dedupeKey)) continue;
+      if (!isOrgScopedPath && seenKeys.has(`org:${dedupeKey}`)) continue;
+      seenKeys.add(dedupeKey);
+      if (isOrgScopedPath) seenKeys.add(`org:${dedupeKey}`);
+
       const deadlineMs = a.deadlineAt?.toMillis() ?? Number.MAX_SAFE_INTEGER;
       const createdMs = a.createdAt?.toMillis() ?? nowMs;
 
@@ -645,6 +718,7 @@ export class FunscholarWhatsAppService {
       }
 
       const res = await this.sendReminderForAssignment({
+        organizationId: docOrgId,
         assignmentId: doc.id,
         actorUid: "system_scheduler",
         reminderType,
@@ -671,7 +745,7 @@ export class FunscholarWhatsAppService {
 
     return {
       runId,
-      scanned: snap.size,
+      scanned: groupSnap.size,
       sentCount,
       skippedCount,
     };
@@ -681,6 +755,7 @@ export class FunscholarWhatsAppService {
    * Approves or rejects an employee's submitted assignment and notifies the employee via WhatsApp & FCM.
    */
   async reviewAssignment(params: {
+    organizationId?: string;
     taskId: string;
     assignmentId: string;
     actorUid: string;
@@ -688,10 +763,12 @@ export class FunscholarWhatsAppService {
     decision: "APPROVED" | "REJECTED";
     reviewRemarks: string;
   }): Promise<DispatchResult> {
-    const taskRef = this.db.collection("tasks").doc(params.taskId);
-    const assignRef = this.db.collection("taskAssignments").doc(params.assignmentId);
-
-    const [taskSnap, assignSnap] = await Promise.all([taskRef.get(), assignRef.get()]);
+    const orgId = params.organizationId || DEFAULT_ORGANIZATION_ID;
+    const [{ ref: taskRef, snap: taskSnap }, { ref: assignRef, snap: assignSnap }] =
+      await Promise.all([
+        getOrgScopedTask(this.db, orgId, params.taskId),
+        getOrgScopedAssignment(this.db, orgId, params.assignmentId),
+      ]);
     if (!taskSnap.exists || !assignSnap.exists) {
       throw new Error("Task or assignment not found.");
     }
@@ -713,14 +790,15 @@ export class FunscholarWhatsAppService {
       updatedAt: FieldValue.serverTimestamp(),
     });
 
-    await this.syncEmployeeOpenTaskCount(assignment.employeeId);
+    await this.syncEmployeeOpenTaskCount(assignment.employeeId, orgId);
 
-    const allAssignSnap = await this.db
-      .collection("taskAssignments")
-      .where("taskId", "==", params.taskId)
-      .get();
+    const { docs: allAssignDocs } = await listOrgScopedAssignmentsForTask(
+      this.db,
+      orgId,
+      params.taskId
+    );
 
-    const allAssignments = allAssignSnap.docs.map((d) => ({
+    const allAssignments = allAssignDocs.map((d) => ({
       id: d.id,
       status:
         d.id === params.assignmentId
@@ -747,6 +825,7 @@ export class FunscholarWhatsAppService {
     }
 
     await this.logTaskEvent({
+      organizationId: orgId,
       taskId: params.taskId,
       taskCode: task.taskCode,
       assignmentId: params.assignmentId,
@@ -808,6 +887,7 @@ export class FunscholarWhatsAppService {
     );
 
     await this.logWhatsAppMessage({
+      organizationId: orgId,
       taskId: params.taskId,
       taskCode: task.taskCode,
       assignmentId: params.assignmentId,
@@ -842,12 +922,14 @@ export class FunscholarWhatsAppService {
    * Defaults to Meta's pre-approved hello_world template for initial onboarding.
    */
   async sendTestMessage(params: {
+    organizationId?: string;
     toPhoneE164: string;
     actorUid: string;
     taskCode?: string;
     templateName?: "hello_world" | "task_assignment";
     languageCode?: string;
   }): Promise<DispatchResult & { templateName: string; toPhoneE164: string }> {
+    const orgId = params.organizationId || DEFAULT_ORGANIZATION_ID;
     const cleanPhone = normalizePhoneToE164(params.toPhoneE164) || "";
     const testCode = params.taskCode || "CONNECTIVITY_TEST";
     const chosenTemplate = params.templateName || "hello_world";
@@ -874,6 +956,7 @@ export class FunscholarWhatsAppService {
     );
 
     await this.logWhatsAppMessage({
+      organizationId: orgId,
       taskId: testCode,
       taskCode: testCode,
       recipientUserId: params.actorUid,
@@ -891,23 +974,32 @@ export class FunscholarWhatsAppService {
       viewerUids: [params.actorUid],
     });
 
-    await this.db
-      .collection("systemSettings")
-      .doc("whatsappConfig")
-      .set(
-        {
-          settingType: "WHATSAPP_CONFIG",
-          lastTestMessageId: dispatchRes.externalMessageId.slice(0, 150),
-          lastTestDeliveryStatus: dispatchRes.deliveryStatus.slice(0, 60),
-          lastTestRecipient: cleanPhone.slice(0, 25),
-          lastTestError: dispatchRes.errorMessage.slice(0, 500),
-          lastTestSentAt: FieldValue.serverTimestamp(),
-          updatedBy: params.actorUid,
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      )
-      .catch(() => undefined);
+    const testUpdate = {
+      settingType: "WHATSAPP_CONFIG",
+      organizationId: orgId,
+      lastTestMessageId: dispatchRes.externalMessageId.slice(0, 150),
+      lastTestDeliveryStatus: dispatchRes.deliveryStatus.slice(0, 60),
+      lastTestRecipient: cleanPhone.slice(0, 25),
+      lastTestError: dispatchRes.errorMessage.slice(0, 500),
+      lastTestSentAt: FieldValue.serverTimestamp(),
+      updatedBy: params.actorUid,
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+
+    const orgDocExists = (await this.db.collection("organizations").doc(orgId).get()).exists;
+    if (orgDocExists) {
+      await orgSubCollection(this.db, orgId, "whatsappConnections")
+        .doc("default")
+        .set(testUpdate, { merge: true })
+        .catch(() => undefined);
+    }
+    if (orgId === DEFAULT_ORGANIZATION_ID) {
+      await this.db
+        .collection("systemSettings")
+        .doc("whatsappConfig")
+        .set(testUpdate, { merge: true })
+        .catch(() => undefined);
+    }
 
     return {
       ...dispatchRes,
@@ -974,13 +1066,42 @@ export class FunscholarWhatsAppService {
         const d = byPhone.docs[0];
         return { ...(d.data() as UserDoc), id: d.id };
       }
+
+      const byOrgEmpPhone = await this.db
+        .collectionGroup("employees")
+        .where("whatsappNumber", "==", phoneE164)
+        .limit(1)
+        .get();
+      if (!byOrgEmpPhone.empty) {
+        const d = byOrgEmpPhone.docs[0];
+        const e = d.data() as Record<string, unknown>;
+        return {
+          id: String(e.userId || d.id),
+          userId: String(e.userId || d.id),
+          name: String(e.fullName || "Employee"),
+          email: String(e.email || ""),
+          mobileNumber: String(e.mobileNumber || ""),
+          whatsappNumber: String(e.whatsappNumber || phoneE164),
+          activeOrganizationId: String(e.organizationId || DEFAULT_ORGANIZATION_ID),
+          department: String(e.department || "Operations"),
+          role: ((e.role as UserDoc["role"]) || "EMPLOYEE"),
+          reportingManagerId: String(e.reportingManagerId || ""),
+          reportingManagerName: String(e.reportingManagerName || ""),
+          managerUids: Array.isArray(e.managerUids) ? (e.managerUids as string[]) : [],
+          teamIds: Array.isArray(e.teamIds) ? (e.teamIds as string[]) : [],
+          active: e.active !== false,
+          notificationsEnabled: true,
+          createdBy: String(e.createdBy || "system"),
+        };
+      }
     }
 
     return null;
   }
 
   private async resolveTaskCodeFromMessageContext(
-    contextMessageId?: string
+    contextMessageId?: string,
+    organizationId?: string
   ): Promise<string | null> {
     if (!contextMessageId) return null;
     const msgSnap = await this.db
@@ -993,8 +1114,18 @@ export class FunscholarWhatsAppService {
       if (/^FS-\d{4}-\d{5}$/.test(taskCode)) return taskCode;
     }
 
+    if (organizationId) {
+      const orgAssignSnap = await orgSubCollection(this.db, organizationId, "taskAssignments")
+        .where("lastOutgoingMessageId", "==", contextMessageId)
+        .limit(1)
+        .get();
+      if (!orgAssignSnap.empty) {
+        return (orgAssignSnap.docs[0].data() as TaskAssignmentDoc).taskCode;
+      }
+    }
+
     const assignSnap = await this.db
-      .collection("taskAssignments")
+      .collectionGroup("taskAssignments")
       .where("lastOutgoingMessageId", "==", contextMessageId)
       .limit(1)
       .get();
@@ -1006,43 +1137,68 @@ export class FunscholarWhatsAppService {
 
   private async findAssignmentForEmployee(
     taskCode: string,
-    employeeUid: string
-  ): Promise<{ id: string; data: TaskAssignmentDoc } | null> {
+    employeeUid: string,
+    organizationId: string = DEFAULT_ORGANIZATION_ID
+  ): Promise<{ id: string; ref: FirebaseFirestore.DocumentReference; data: TaskAssignmentDoc } | null> {
     const deterministicId = `${taskCode}_${employeeUid}`;
-    const directSnap = await this.db
-      .collection("taskAssignments")
-      .doc(deterministicId)
-      .get();
-    if (directSnap.exists) {
+    const directScoped = await getOrgScopedAssignment(
+      this.db,
+      organizationId,
+      deterministicId
+    );
+    if (directScoped.snap.exists) {
       return {
-        id: directSnap.id,
-        data: directSnap.data() as TaskAssignmentDoc,
+        id: directScoped.snap.id,
+        ref: directScoped.ref,
+        data: directScoped.snap.data() as TaskAssignmentDoc,
       };
     }
 
-    const qSnap = await this.db
-      .collection("taskAssignments")
+    const qOrg = await orgSubCollection(this.db, organizationId, "taskAssignments")
       .where("taskCode", "==", taskCode)
       .where("employeeId", "==", employeeUid)
       .limit(1)
       .get();
-    if (!qSnap.empty) {
-      const d = qSnap.docs[0];
-      return { id: d.id, data: d.data() as TaskAssignmentDoc };
+    if (!qOrg.empty) {
+      const d = qOrg.docs[0];
+      return { id: d.id, ref: d.ref, data: d.data() as TaskAssignmentDoc };
+    }
+
+    if (organizationId === DEFAULT_ORGANIZATION_ID) {
+      const qSnap = await this.db
+        .collection("taskAssignments")
+        .where("taskCode", "==", taskCode)
+        .where("employeeId", "==", employeeUid)
+        .limit(1)
+        .get();
+      if (!qSnap.empty) {
+        const d = qSnap.docs[0];
+        return { id: d.id, ref: d.ref, data: d.data() as TaskAssignmentDoc };
+      }
     }
 
     return null;
   }
 
   private async listActiveAssignmentsForEmployee(
-    employeeUid: string
-  ): Promise<Array<{ id: string; data: TaskAssignmentDoc }>> {
-    const snap = await this.db
-      .collection("taskAssignments")
+    employeeUid: string,
+    organizationId: string = DEFAULT_ORGANIZATION_ID
+  ): Promise<Array<{ id: string; ref: FirebaseFirestore.DocumentReference; data: TaskAssignmentDoc }>> {
+    const orgSnap = await orgSubCollection(this.db, organizationId, "taskAssignments")
       .where("employeeId", "==", employeeUid)
       .get();
-    return snap.docs
-      .map((d) => ({ id: d.id, data: d.data() as TaskAssignmentDoc }))
+    const docs =
+      !orgSnap.empty || organizationId !== DEFAULT_ORGANIZATION_ID
+        ? orgSnap.docs
+        : (
+            await this.db
+              .collection("taskAssignments")
+              .where("employeeId", "==", employeeUid)
+              .get()
+          ).docs;
+
+    return docs
+      .map((d) => ({ id: d.id, ref: d.ref, data: d.data() as TaskAssignmentDoc }))
       .filter(
         (a) =>
           a.data.status !== "APPROVED" &&
@@ -1056,6 +1212,7 @@ export class FunscholarWhatsAppService {
    * Explicit Module 10 named API: sends WhatsApp confirmation message back to the employee.
    */
   async sendWhatsAppConfirmation(params: {
+    organizationId?: string;
     employee: UserDoc & { id: string };
     taskId: string;
     taskCode: string;
@@ -1066,15 +1223,16 @@ export class FunscholarWhatsAppService {
     assignmentId?: string;
     aiIntent?: string;
   }): Promise<void> {
+    const orgId =
+      params.organizationId || params.employee.activeOrganizationId || DEFAULT_ORGANIZATION_ID;
     const res = await this.provider.sendMessage(
       { phoneE164: params.employee.whatsappNumber, bsuid: params.employee.whatsappBsuid },
       params.payload
     );
 
     if (res.externalMessageId && params.assignmentId) {
-      await this.db
-        .collection("taskAssignments")
-        .doc(params.assignmentId)
+      const { ref } = await getOrgScopedAssignment(this.db, orgId, params.assignmentId);
+      await ref
         .update({
           lastOutgoingMessageId: res.externalMessageId.slice(0, 150),
           updatedAt: FieldValue.serverTimestamp(),
@@ -1083,6 +1241,7 @@ export class FunscholarWhatsAppService {
     }
 
     await this.logWhatsAppMessage({
+      organizationId: orgId,
       taskId: params.taskId,
       taskCode: params.taskCode,
       assignmentId: params.assignmentId,
@@ -1159,6 +1318,10 @@ export class FunscholarWhatsAppService {
     );
 
     await this.logWhatsAppMessage({
+      organizationId:
+        params.assignment.organizationId ||
+        params.employee.activeOrganizationId ||
+        DEFAULT_ORGANIZATION_ID,
       taskId: params.assignment.taskId,
       taskCode: params.assignment.taskCode,
       recipientUserId: managerId,
@@ -1188,10 +1351,11 @@ export class FunscholarWhatsAppService {
     aiIntent?: string;
   }): Promise<{ outcome: string; resultingStatus?: string; taskCode?: string }> {
     const empUid = params.employee.userId || params.employee.id;
+    const orgId = params.employee.activeOrganizationId || DEFAULT_ORGANIZATION_ID;
     const { cmd } = params;
 
     if (cmd.verb === "HELP" && !cmd.taskCode) {
-      const activeAssigns = await this.listActiveAssignmentsForEmployee(empUid);
+      const activeAssigns = await this.listActiveAssignmentsForEmployee(empUid, orgId);
       const activeListText =
         activeAssigns.length === 0
           ? "You have no active open tasks right now."
@@ -1203,6 +1367,7 @@ export class FunscholarWhatsAppService {
         `ACCEPT <TASK_ID>\nDECLINE <TASK_ID> [reason]\nSTART <TASK_ID>\nDONE <TASK_ID> [remarks]\nBLOCKED <TASK_ID> [reason]\nHELP <TASK_ID>\n\n` +
         `Your active tasks:\n${activeListText}`;
       await this.sendWhatsAppConfirmation({
+        organizationId: orgId,
         employee: params.employee,
         taskId: "",
         taskCode: "",
@@ -1215,7 +1380,7 @@ export class FunscholarWhatsAppService {
     }
 
     if (!cmd.verb || !cmd.taskCode) {
-      const activeAssigns = await this.listActiveAssignmentsForEmployee(empUid);
+      const activeAssigns = await this.listActiveAssignmentsForEmployee(empUid, orgId);
       const examples =
         activeAssigns.length > 0
           ? `\nYour active task IDs: ${activeAssigns.map((a) => a.data.taskCode).join(", ")}`
@@ -1223,6 +1388,7 @@ export class FunscholarWhatsAppService {
       const clarifyMsg =
         `Please specify a valid command and Task ID (for example: ACCEPT FS-2026-00001, START FS-2026-00001, DONE FS-2026-00001, BLOCKED FS-2026-00001, or HELP FS-2026-00001).${examples}`;
       await this.sendWhatsAppConfirmation({
+        organizationId: orgId,
         employee: params.employee,
         taskId: "",
         taskCode: "",
@@ -1235,13 +1401,14 @@ export class FunscholarWhatsAppService {
       return { outcome: "CLARIFICATION_REQUESTED" };
     }
 
-    const assignmentEntry = await this.findAssignmentForEmployee(cmd.taskCode, empUid);
+    const assignmentEntry = await this.findAssignmentForEmployee(cmd.taskCode, empUid, orgId);
     if (!assignmentEntry) {
-      const taskExistsSnap = await this.db.collection("tasks").doc(cmd.taskCode).get();
+      const { snap: taskExistsSnap } = await getOrgScopedTask(this.db, orgId, cmd.taskCode);
       const msgText = taskExistsSnap.exists
         ? `Access denied: Task ${cmd.taskCode} is not assigned to you.`
         : `Task ${cmd.taskCode} was not found. Reply HELP to see your active task IDs.`;
       await this.sendWhatsAppConfirmation({
+        organizationId: orgId,
         employee: params.employee,
         taskId: taskExistsSnap.exists ? cmd.taskCode : "",
         taskCode: cmd.taskCode,
@@ -1266,6 +1433,7 @@ export class FunscholarWhatsAppService {
     ) {
       const lockedMsg = `Task ${cmd.taskCode} is already ${assignment.status} and can no longer be changed.`;
       await this.sendWhatsAppConfirmation({
+        organizationId: orgId,
         employee: params.employee,
         taskId: assignment.taskId,
         taskCode: cmd.taskCode,
@@ -1283,10 +1451,11 @@ export class FunscholarWhatsAppService {
     }
 
     if (cmd.verb === "HELP") {
-      const taskSnap = await this.db.collection("tasks").doc(assignment.taskId).get();
+      const { snap: taskSnap } = await getOrgScopedTask(this.db, orgId, assignment.taskId);
       const taskData = taskSnap.exists ? (taskSnap.data() as TaskDoc) : null;
       if (cmd.remarks) {
         await this.logTaskEvent({
+          organizationId: orgId,
           taskId: assignment.taskId,
           taskCode: cmd.taskCode,
           assignmentId,
@@ -1315,6 +1484,7 @@ export class FunscholarWhatsAppService {
         `Reply: ACCEPT/DECLINE/START/DONE/BLOCKED ${cmd.taskCode}`;
 
       await this.sendWhatsAppConfirmation({
+        organizationId: orgId,
         employee: params.employee,
         taskId: assignment.taskId,
         taskCode: cmd.taskCode,
@@ -1348,7 +1518,7 @@ export class FunscholarWhatsAppService {
     } else if (cmd.verb === "START") {
       nextStatus = "IN_PROGRESS";
     } else if (cmd.verb === "DONE") {
-      const settings = await this.getIntegrationSettings();
+      const settings = await this.getIntegrationSettings(orgId);
       const requireReview =
         settings?.requireManagerVerificationForCompletion !== false;
       nextStatus = requireReview ? "COMPLETION_SUBMITTED" : "COMPLETED";
@@ -1362,6 +1532,7 @@ export class FunscholarWhatsAppService {
     ) {
       const pendingReviewMsg = `Task ${cmd.taskCode} completion is already submitted and awaiting manager review. Reply HELP ${cmd.taskCode} or BLOCKED ${cmd.taskCode} if an issue arose.`;
       await this.sendWhatsAppConfirmation({
+        organizationId: orgId,
         employee: params.employee,
         taskId: assignment.taskId,
         taskCode: cmd.taskCode,
@@ -1381,6 +1552,7 @@ export class FunscholarWhatsAppService {
     if (assignment.status === "IN_PROGRESS" && nextStatus === "ACCEPTED") {
       const alreadyInProgressMsg = `Task ${cmd.taskCode} is already IN_PROGRESS. Reply DONE ${cmd.taskCode} when completed or BLOCKED ${cmd.taskCode} if stuck.`;
       await this.sendWhatsAppConfirmation({
+        organizationId: orgId,
         employee: params.employee,
         taskId: assignment.taskId,
         taskCode: cmd.taskCode,
@@ -1425,30 +1597,29 @@ export class FunscholarWhatsAppService {
       }
     }
 
-    await this.db
-      .collection("taskAssignments")
-      .doc(assignmentId)
-      .update(assignUpdates);
+    await assignmentEntry.ref.update(assignUpdates);
 
-    await this.syncEmployeeOpenTaskCount(empUid);
+    await this.syncEmployeeOpenTaskCount(empUid, orgId);
 
-    const taskSnap = await this.db.collection("tasks").doc(assignment.taskId).get();
+    const { ref: taskRef, snap: taskSnap } = await getOrgScopedTask(
+      this.db,
+      orgId,
+      assignment.taskId
+    );
     const taskDoc = taskSnap.exists ? (taskSnap.data() as TaskDoc) : null;
     if (taskDoc && (taskDoc.assignedEmployeeIds?.length || 0) <= 1) {
-      await this.db
-        .collection("tasks")
-        .doc(assignment.taskId)
-        .update({
-          status: nextStatus,
-          completionRemarks: remarksToSave.slice(0, 2000),
-          ...(nextStatus === "COMPLETED"
-            ? { completedAt: FieldValue.serverTimestamp() }
-            : {}),
-          updatedAt: FieldValue.serverTimestamp(),
-        });
+      await taskRef.update({
+        status: nextStatus,
+        completionRemarks: remarksToSave.slice(0, 2000),
+        ...(nextStatus === "COMPLETED"
+          ? { completedAt: FieldValue.serverTimestamp() }
+          : {}),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
     }
 
     await this.logTaskEvent({
+      organizationId: orgId,
       taskId: assignment.taskId,
       taskCode: cmd.taskCode,
       assignmentId,
@@ -1471,6 +1642,7 @@ export class FunscholarWhatsAppService {
         this.config.metaTemplateLanguage
       );
       await this.sendWhatsAppConfirmation({
+        organizationId: orgId,
         employee: params.employee,
         taskId: assignment.taskId,
         taskCode: cmd.taskCode,
@@ -1496,6 +1668,7 @@ export class FunscholarWhatsAppService {
         ? `${cmd.taskCode} marked DECLINED. Your reporting manager has been notified.`
         : `${cmd.taskCode} marked DECLINED. Please reply with your reason (e.g., BLOCKED ${cmd.taskCode} <reason> or a short note) so your manager can reassign.`;
       await this.sendWhatsAppConfirmation({
+        organizationId: orgId,
         employee: params.employee,
         taskId: assignment.taskId,
         taskCode: cmd.taskCode,
@@ -1516,6 +1689,7 @@ export class FunscholarWhatsAppService {
     } else if (nextStatus === "BLOCKED") {
       const replyText = `${cmd.taskCode} marked BLOCKED. Your reporting manager has been notified.`;
       await this.sendWhatsAppConfirmation({
+        organizationId: orgId,
         employee: params.employee,
         taskId: assignment.taskId,
         taskCode: cmd.taskCode,
@@ -1548,6 +1722,7 @@ export class FunscholarWhatsAppService {
             ];
       const ackText = `${cmd.taskCode} updated to ${nextStatus}.`;
       await this.sendWhatsAppConfirmation({
+        organizationId: orgId,
         employee: params.employee,
         taskId: assignment.taskId,
         taskCode: cmd.taskCode,
@@ -1591,21 +1766,24 @@ export class FunscholarWhatsAppService {
           ""
         : params.msg.button?.payload || params.msg.button?.text || "";
 
+    const empOrgId = params.employee.activeOrganizationId || DEFAULT_ORGANIZATION_ID;
     const contextTaskCode = await this.resolveTaskCodeFromMessageContext(
-      params.msg.context?.id
+      params.msg.context?.id,
+      empOrgId
     );
     const cmd = parseWhatsAppCommand(rawButtonInput, "BUTTON", contextTaskCode);
     const empUid = params.employee.userId || params.employee.id;
 
     // Fallback: if single open assignment & button was plain YES/NO/IN PROGRESS without context match
     if (cmd.verb && !cmd.taskCode) {
-      const active = await this.listActiveAssignmentsForEmployee(empUid);
+      const active = await this.listActiveAssignmentsForEmployee(empUid, empOrgId);
       if (active.length === 1) {
         cmd.taskCode = active[0].data.taskCode;
       }
     }
 
     await this.logWhatsAppMessage({
+      organizationId: empOrgId,
       taskId: cmd.taskCode || "",
       taskCode: cmd.taskCode || "",
       recipientUserId: empUid,
@@ -1646,12 +1824,14 @@ export class FunscholarWhatsAppService {
     taskCode?: string;
   }> {
     const empUid = params.employee.userId || params.employee.id;
+    const empOrgId = params.employee.activeOrganizationId || DEFAULT_ORGANIZATION_ID;
     const mediaId = params.msg.audio?.id || "";
 
     if (!mediaId || !this.provider.downloadMedia) {
       const msgText =
         "Voice notes cannot be downloaded in the current configuration. Please reply using text commands (e.g. DONE FS-2026-00001).";
       await this.sendWhatsAppConfirmation({
+        organizationId: empOrgId,
         employee: params.employee,
         taskId: "",
         taskCode: "",
@@ -1667,6 +1847,7 @@ export class FunscholarWhatsAppService {
       const msgText =
         "Voice transcription service is not configured on the server. Please reply with text commands (e.g. DONE FS-2026-00001).";
       await this.sendWhatsAppConfirmation({
+        organizationId: empOrgId,
         employee: params.employee,
         taskId: "",
         taskCode: "",
@@ -1699,9 +1880,10 @@ export class FunscholarWhatsAppService {
         alternativeLanguageCodes: altLangs,
       });
 
-      const activeAssigns = await this.listActiveAssignmentsForEmployee(empUid);
+      const activeAssigns = await this.listActiveAssignmentsForEmployee(empUid, empOrgId);
       const contextTaskCode = await this.resolveTaskCodeFromMessageContext(
-        params.msg.context?.id
+        params.msg.context?.id,
+        empOrgId
       );
 
       let classification: WhatsAppIntentClassification | null = null;
@@ -1726,6 +1908,7 @@ export class FunscholarWhatsAppService {
       );
 
       await this.logWhatsAppMessage({
+        organizationId: empOrgId,
         taskId: cmd.taskCode || "",
         taskCode: cmd.taskCode || "",
         recipientUserId: empUid,
@@ -1748,13 +1931,14 @@ export class FunscholarWhatsAppService {
       if (!cmd.verb) {
         // Non-mutating voice note update or question
         if (classification?.intent === "PROVIDE_UPDATE" && cmd.taskCode) {
-          const entry = await this.findAssignmentForEmployee(cmd.taskCode, empUid);
+          const entry = await this.findAssignmentForEmployee(cmd.taskCode, empUid, empOrgId);
           if (entry) {
-            await this.db.collection("taskAssignments").doc(entry.id).update({
+            await entry.ref.update({
               employeeRemarks: `Voice note: ${asrResult.transcript}`.slice(0, 2000),
               updatedAt: FieldValue.serverTimestamp(),
             });
             await this.logTaskEvent({
+              organizationId: empOrgId,
               taskId: entry.data.taskId,
               taskCode: cmd.taskCode,
               assignmentId: entry.id,
@@ -1767,6 +1951,7 @@ export class FunscholarWhatsAppService {
             });
             const ack = `Progress note recorded for ${cmd.taskCode}. Reply DONE ${cmd.taskCode} when fully completed.`;
             await this.sendWhatsAppConfirmation({
+              organizationId: empOrgId,
               employee: params.employee,
               taskId: entry.data.taskId,
               taskCode: cmd.taskCode,
@@ -1791,6 +1976,7 @@ export class FunscholarWhatsAppService {
           `Voice note received: "${asrResult.transcript.slice(0, 120)}". ` +
           `To update a task, clearly state completion or reply ACCEPT/START/DONE/BLOCKED <TASK_ID>.`;
         await this.sendWhatsAppConfirmation({
+          organizationId: empOrgId,
           employee: params.employee,
           taskId: "",
           taskCode: "",
@@ -1822,6 +2008,7 @@ export class FunscholarWhatsAppService {
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : "Voice note processing failed.";
       await this.logWhatsAppMessage({
+        organizationId: empOrgId,
         taskId: "",
         taskCode: "",
         recipientUserId: empUid,
@@ -1842,6 +2029,7 @@ export class FunscholarWhatsAppService {
       const fallbackMsg =
         "We could not transcribe that voice note automatically. Please reply using text commands like DONE FS-2026-00001.";
       await this.sendWhatsAppConfirmation({
+        organizationId: empOrgId,
         employee: params.employee,
         taskId: "",
         taskCode: "",
@@ -2021,9 +2209,13 @@ export class FunscholarWhatsAppService {
     }
 
     // 3. Text branch (strict CLI command first, then Gemini natural-language intent if available)
+    const empOrgId = employee.activeOrganizationId || DEFAULT_ORGANIZATION_ID;
     const rawText = msg.text?.body || "";
-    const contextTaskCode = await this.resolveTaskCodeFromMessageContext(msg.context?.id);
-    const activeAssigns = await this.listActiveAssignmentsForEmployee(empUid);
+    const contextTaskCode = await this.resolveTaskCodeFromMessageContext(
+      msg.context?.id,
+      empOrgId
+    );
+    const activeAssigns = await this.listActiveAssignmentsForEmployee(empUid, empOrgId);
     let cmd = parseWhatsAppCommand(rawText, "TEXT", contextTaskCode);
     let classification: WhatsAppIntentClassification | null = null;
 
@@ -2051,6 +2243,7 @@ export class FunscholarWhatsAppService {
     }
 
     await this.logWhatsAppMessage({
+      organizationId: empOrgId,
       taskId: cmd.taskCode || "",
       taskCode: cmd.taskCode || "",
       recipientUserId: empUid,
@@ -2070,13 +2263,14 @@ export class FunscholarWhatsAppService {
     });
 
     if (!cmd.verb && classification?.intent === "PROVIDE_UPDATE" && cmd.taskCode) {
-      const entry = await this.findAssignmentForEmployee(cmd.taskCode, empUid);
+      const entry = await this.findAssignmentForEmployee(cmd.taskCode, empUid, empOrgId);
       if (entry) {
-        await this.db.collection("taskAssignments").doc(entry.id).update({
+        await entry.ref.update({
           employeeRemarks: rawText.slice(0, 2000),
           updatedAt: FieldValue.serverTimestamp(),
         });
         await this.logTaskEvent({
+          organizationId: empOrgId,
           taskId: entry.data.taskId,
           taskCode: cmd.taskCode,
           assignmentId: entry.id,
@@ -2089,6 +2283,7 @@ export class FunscholarWhatsAppService {
         });
         const ack = `Progress update saved on ${cmd.taskCode}. Reply DONE ${cmd.taskCode} once completed.`;
         await this.sendWhatsAppConfirmation({
+          organizationId: empOrgId,
           employee,
           taskId: entry.data.taskId,
           taskCode: cmd.taskCode,
@@ -2205,15 +2400,16 @@ export class FunscholarWhatsAppService {
             ? "INBOUND_AUDIO_MESSAGE"
             : "INCOMING_MESSAGE";
 
-    const contextTaskCode = await this.resolveTaskCodeFromMessageContext(msg.context?.id);
+    const employee = await this.findEmployeeByWhatsAppIdentity(phoneE164, bsuid);
+    const empUid = employee ? employee.userId || employee.id : "";
+    const empOrgId = employee?.activeOrganizationId || DEFAULT_ORGANIZATION_ID;
+
+    const contextTaskCode = await this.resolveTaskCodeFromMessageContext(msg.context?.id, empOrgId);
     const explicitTaskMatch = rawText.match(/\b(FS-\d{4}-\d{5})\b/i);
     const detectedTaskCode =
       (explicitTaskMatch ? explicitTaskMatch[1].toUpperCase() : null) ||
       contextTaskCode ||
       "";
-
-    const employee = await this.findEmployeeByWhatsAppIdentity(phoneE164, bsuid);
-    const empUid = employee ? employee.userId || employee.id : "";
 
     if (employee && employee.active) {
       const userUpdate: Record<string, unknown> = {
@@ -2231,6 +2427,7 @@ export class FunscholarWhatsAppService {
     }
 
     await this.logWhatsAppMessage({
+      organizationId: empOrgId,
       taskId: detectedTaskCode,
       taskCode: detectedTaskCode,
       recipientUserId: empUid,

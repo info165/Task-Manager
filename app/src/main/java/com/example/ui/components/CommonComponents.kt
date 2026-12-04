@@ -52,6 +52,12 @@ import com.example.model.TaskPriority
 import com.example.model.TaskStatus
 import com.example.model.UserRole
 import com.example.model.WhatsappConfig
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material3.TextButton
+import com.example.model.SyncStatus
 import com.example.ui.theme.StatusDanger
 import com.example.ui.theme.StatusDangerContainer
 import com.example.ui.theme.StatusInfo
@@ -154,13 +160,13 @@ fun MockModeBanner(
   val accentColor = if (isLiveConnected) StatusSuccess else StatusWarning
   val headline = when {
     isLiveConnected -> "WHATSAPP CLOUD API CONNECTED"
-    config.backendServiceUrl.isNotBlank() -> "WHATSAPP BACKEND IN MOCK MODE"
+    config.backendServiceUrl.isNotBlank() -> "WHATSAPP BACKEND CONFIGURED • VERIFY HEALTH"
     else -> "WHATSAPP MOCK MODE ACTIVE"
   }
   val subtext = when {
     isLiveConnected -> "Live Meta WhatsApp Business Cloud API delivery & webhook sync active."
     config.backendServiceUrl.isNotBlank() ->
-      "Cloud Run backend reachable, awaiting Meta Cloud API credentials in Google Secret Manager."
+      "Cloud Run URL set. Tap Refresh Health in WhatsApp Settings to check Secret Manager credentials & live status."
     else ->
       "Messages are logged in Firestore. Deploy /backend to Cloud Run & enter its URL in Settings."
   }
@@ -482,3 +488,82 @@ fun ErrorBannerCard(message: String, modifier: Modifier = Modifier) {
     }
   }
 }
+
+@Composable
+fun SyncStatusPill(
+  syncStatus: SyncStatus,
+  modifier: Modifier = Modifier,
+) {
+  val (bg, fg, icon) = when (syncStatus) {
+    SyncStatus.SAVING -> Triple(StatusInfoContainer, StatusInfo, Icons.Default.CloudUpload)
+    SyncStatus.SAVED -> Triple(StatusSuccessContainer, StatusSuccess, Icons.Default.CloudDone)
+    SyncStatus.PENDING_SYNCHRONISATION -> Triple(StatusWarningContainer, StatusWarning, Icons.Default.CloudSync)
+    SyncStatus.FAILED -> Triple(StatusDangerContainer, StatusDanger, Icons.Default.CloudOff)
+    SyncStatus.IDLE -> Triple(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant, Icons.Default.CloudDone)
+  }
+
+  Surface(
+    color = bg,
+    shape = RoundedCornerShape(20.dp),
+    modifier = modifier.testTag("sync_status_pill"),
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+    ) {
+      Icon(
+        imageVector = icon,
+        contentDescription = syncStatus.label,
+        tint = fg,
+        modifier = Modifier.size(14.dp),
+      )
+      Spacer(modifier = Modifier.width(4.dp))
+      Text(
+        text = syncStatus.label,
+        color = fg,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+      )
+    }
+  }
+}
+
+@Composable
+fun PersistenceErrorBanner(
+  message: String,
+  onDismiss: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    color = StatusDangerContainer,
+    shape = MaterialTheme.shapes.medium,
+    modifier = modifier
+      .fillMaxWidth()
+      .border(1.dp, StatusDanger.copy(alpha = 0.45f), MaterialTheme.shapes.medium)
+      .testTag("persistence_error_banner"),
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 6.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Default.CloudOff,
+        contentDescription = "Persistence Error",
+        tint = StatusDanger,
+        modifier = Modifier.size(20.dp),
+      )
+      Spacer(modifier = Modifier.width(8.dp))
+      Text(
+        text = message,
+        style = MaterialTheme.typography.bodySmall,
+        color = StatusDanger,
+        modifier = Modifier.weight(1f),
+      )
+      TextButton(onClick = onDismiss) {
+        Text("Dismiss", color = StatusDanger)
+      }
+    }
+  }
+}
+

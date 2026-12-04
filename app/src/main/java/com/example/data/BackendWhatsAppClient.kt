@@ -1,11 +1,17 @@
 package com.example.data
 
 import com.example.model.AvailabilityStatus
+import com.example.model.FirestoreDiagnosticsInfo
 import com.example.model.IntegrationHealthReport
+import com.example.model.Organization
+import com.example.model.OrganizationInvitation
+import com.example.model.OrganizationMembership
+import com.example.model.OrganizationsMeResponse
 import com.example.model.RoutingCandidate
 import com.example.model.RoutingRecommendation
 import com.example.model.ServiceHealthNode
 import com.example.model.TaskPriority
+import com.example.model.TenantRole
 import com.example.model.VoiceTaskDraftResult
 import com.example.model.VoiceTaskExtraction
 import com.example.model.WhatsappTestDispatchResult
@@ -57,14 +63,259 @@ class BackendWhatsAppClient(
     return trimmed
   }
 
-  suspend fun checkHealth(backendUrl: String, idToken: String): Result<BackendHealthReport> =
+  private fun Request.Builder.withTenantHeaders(
+    idToken: String,
+    organizationId: String?,
+  ): Request.Builder {
+    header("Authorization", "Bearer $idToken")
+    if (!organizationId.isNullOrBlank()) {
+      header("X-Organization-Id", organizationId.trim())
+    }
+    return this
+  }
+
+  suspend fun getFirestoreDiagnostics(
+    backendUrl: String,
+    idToken: String,
+    organizationId: String? = null,
+  ): Result<FirestoreDiagnosticsInfo> = withContext(Dispatchers.IO) {
+    runCatching {
+      val base = normalizeBaseUrl(backendUrl)
+      val req = Request.Builder()
+        .url("$base/api/diagnostics/firestore")
+        .get()
+        .withTenantHeaders(idToken, organizationId)
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val rawBody = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
+        }
+        val json = JSONObject(rawBody)
+        FirestoreDiagnosticsInfo(
+          projectId = json.optString("projectId", ""),
+          firestoreDatabaseId = json.optString("firestoreDatabaseId", ""),
+          connected = json.optBoolean("connected", false),
+          activeOrganizationId = json.optString("activeOrganizationId", ""),
+          activeOrganizationName = json.optString("activeOrganizationName", ""),
+          tenantRole = json.optString("tenantRole", ""),
+          legacyRole = json.optString("legacyRole", ""),
+          membershipVerified = json.optBoolean("membershipVerified", false),
+          message = json.optString("message", ""),
+        )
+      }
+    }
+  }
+
+  suspend fun getMyOrganizations(
+    backendUrl: String,
+    idToken: String,
+  ): Result<OrganizationsMeResponse> = withContext(Dispatchers.IO) {
+    runCatching {
+      val base = normalizeBaseUrl(backendUrl)
+      val req = Request.Builder()
+        .url("$base/api/organizations/me")
+        .get()
+        .withTenantHeaders(idToken, null)
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val rawBody = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
+        }
+        val json = JSONObject(rawBody)
+        val memArr = json.optJSONArray("memberships") ?: JSONArray()
+        val orgArr = json.optJSONArray("organizations") ?: JSONArray()
+        val invArr = json.optJSONArray("pendingInvitations") ?: JSONArray()
+        OrganizationsMeResponse(
+          uid = json.optString("uid", ""),
+          email = json.optString("email", ""),
+          activeOrganizationId = json.optNullableString("activeOrganizationId"),
+          tenantRole = TenantRole.fromRaw(json.optString("tenantRole", "EMPLOYEE")),
+          memberships = (0 until memArr.length()).mapNotNull { i ->
+            memArr.optJSONObject(i)?.let(::parseMembership)
+          },
+          organizations = (0 until orgArr.length()).mapNotNull { i ->
+            orgArr.optJSONObject(i)?.let(::parseOrganization)
+          },
+          pendingInvitations = (0 until invArr.length()).mapNotNull { i ->
+            invArr.optJSONObject(i)?.let(::parseInvitation)
+          },
+        )
+      }
+    }
+  }
+
+  suspend fun createOrganization(
+    backendUrl: String,
+    idToken: String,
+    organizationName: String,
+    ownerName: String,
+    whatsappNumber: String,
+  ): Result<Pair<Organization, OrganizationMembership>> = withContext(Dispatchers.IO) {
+    runCatching {
+      val base = normalizeBaseUrl(backendUrl)
+      val payload = JSONObject().apply {
+        put("organizationName", organizationName.trim())
+        if (ownerName.isNotBlank()) put("ownerName", ownerName.trim())
+        if (whatsappNumber.isNotBlank()) put("whatsappNumber", whatsappNumber.trim())
+      }
+      val req = Request.Builder()
+        .url("$base/api/organizations")
+        .post(payload.toString().toRequestBody(jsonMedia))
+        .withTenantHeaders(idToken, null)
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val rawBody = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
+        }
+        val json = JSONObject(rawBody)
+        val org = parseOrganization(json.getJSONObject("organization"))
+        val mem = parseMembership(json.getJSONObject("membership"))
+        org to mem
+      }
+    }
+  }
+
+  suspend fun bootstrapFunscholar(
+    backendUrl: String,
+    idToken: String,
+  ): Result<String> = withContext(Dispatchers.IO) {
+    runCatching {
+      val base = normalizeBaseUrl(backendUrl)
+      val req = Request.Builder()
+        .url("$base/api/organizations/bootstrap-funscholar")
+        .post("{}".toRequestBody(jsonMedia))
+        .withTenantHeaders(idToken, null)
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val rawBody = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
+        }
+        val json = JSONObject(rawBody)
+        val orgId = json.optJSONObject("organization")?.optString("organizationId", "org_funscholar")
+          ?: "org_funscholar"
+        "Funscholar workspace ($orgId) verified."
+      }
+    }
+  }
+
+  suspend fun switchOrganization(
+    backendUrl: String,
+    idToken: String,
+    orgId: String,
+  ): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val base = normalizeBaseUrl(backendUrl)
+      val req = Request.Builder()
+        .url("$base/api/organizations/$orgId/switch")
+        .post("{}".toRequestBody(jsonMedia))
+        .withTenantHeaders(idToken, orgId)
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val rawBody = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
+        }
+      }
+    }
+  }
+
+  suspend fun migrateLegacyData(
+    backendUrl: String,
+    idToken: String,
+    orgId: String,
+  ): Result<String> = withContext(Dispatchers.IO) {
+    runCatching {
+      val base = normalizeBaseUrl(backendUrl)
+      val req = Request.Builder()
+        .url("$base/api/organizations/$orgId/migrate-legacy")
+        .post("{}".toRequestBody(jsonMedia))
+        .withTenantHeaders(idToken, orgId)
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val rawBody = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
+        }
+        val counts = JSONObject(rawBody).optJSONObject("migratedCounts")
+        val tasksCount = counts?.optInt("tasks", 0) ?: 0
+        val empCount = counts?.optInt("employees", 0) ?: 0
+        "Migration complete ($empCount staff, $tasksCount tasks synced to $orgId)."
+      }
+    }
+  }
+
+  suspend fun createInvitation(
+    backendUrl: String,
+    idToken: String,
+    orgId: String,
+    email: String,
+    name: String,
+    whatsappNumber: String,
+    role: TenantRole,
+    department: String,
+  ): Result<String> = withContext(Dispatchers.IO) {
+    runCatching {
+      val base = normalizeBaseUrl(backendUrl)
+      val payload = JSONObject().apply {
+        put("email", email.trim().lowercase())
+        put("name", name.trim())
+        put("whatsappNumber", whatsappNumber.trim())
+        put("role", role.name)
+        put("department", department.trim().ifBlank { "Operations" })
+      }
+      val req = Request.Builder()
+        .url("$base/api/organizations/$orgId/invitations")
+        .post(payload.toString().toRequestBody(jsonMedia))
+        .withTenantHeaders(idToken, orgId)
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val rawBody = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
+        }
+        JSONObject(rawBody).optString("invitationId", "")
+      }
+    }
+  }
+
+  suspend fun acceptInvitation(
+    backendUrl: String,
+    idToken: String,
+    invitationId: String,
+  ): Result<String> = withContext(Dispatchers.IO) {
+    runCatching {
+      val base = normalizeBaseUrl(backendUrl)
+      val req = Request.Builder()
+        .url("$base/api/invitations/$invitationId/accept")
+        .post("{}".toRequestBody(jsonMedia))
+        .withTenantHeaders(idToken, null)
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val rawBody = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
+        }
+        JSONObject(rawBody).optString("organizationId", "")
+      }
+    }
+  }
+
+  suspend fun checkHealth(
+    backendUrl: String,
+    idToken: String,
+    organizationId: String? = null,
+  ): Result<BackendHealthReport> =
     withContext(Dispatchers.IO) {
       runCatching {
         val base = normalizeBaseUrl(backendUrl)
         val req = Request.Builder()
           .url("$base/api/integrations/whatsapp/health")
           .get()
-          .header("Authorization", "Bearer $idToken")
+          .withTenantHeaders(idToken, organizationId)
           .build()
         httpClient.newCall(req).execute().use { resp ->
           val rawBody = resp.body?.string().orEmpty()
@@ -88,13 +339,14 @@ class BackendWhatsAppClient(
   suspend fun checkWhatsappHealth(
     backendUrl: String,
     idToken: String,
+    organizationId: String? = null,
   ): Result<IntegrationHealthReport> = withContext(Dispatchers.IO) {
     runCatching {
       val base = normalizeBaseUrl(backendUrl)
       val req = Request.Builder()
         .url("$base/api/whatsapp/health")
         .get()
-        .header("Authorization", "Bearer $idToken")
+        .withTenantHeaders(idToken, organizationId)
         .build()
       httpClient.newCall(req).execute().use { resp ->
         val rawBody = resp.body?.string().orEmpty()
@@ -109,13 +361,14 @@ class BackendWhatsAppClient(
   suspend fun fetchFullIntegrationHealth(
     backendUrl: String,
     idToken: String,
+    organizationId: String? = null,
   ): Result<IntegrationHealthReport> = withContext(Dispatchers.IO) {
     runCatching {
       val base = normalizeBaseUrl(backendUrl)
       val req = Request.Builder()
         .url("$base/api/integrations/health")
         .get()
-        .header("Authorization", "Bearer $idToken")
+        .withTenantHeaders(idToken, organizationId)
         .build()
       httpClient.newCall(req).execute().use { resp ->
         val rawBody = resp.body?.string().orEmpty()
@@ -134,6 +387,7 @@ class BackendWhatsAppClient(
     audioMimeType: String = "audio/mp4",
     transcriptOverride: String = "",
     languageCode: String = "en-IN",
+    organizationId: String? = null,
   ): Result<VoiceTaskDraftResult> = withContext(Dispatchers.IO) {
     runCatching {
       val base = normalizeBaseUrl(backendUrl)
@@ -162,7 +416,7 @@ class BackendWhatsAppClient(
       val req = Request.Builder()
         .url("$base/api/voice-tasks/process")
         .post(body)
-        .header("Authorization", "Bearer $idToken")
+        .withTenantHeaders(idToken, organizationId)
         .build()
 
       httpClient.newCall(req).execute().use { resp ->
@@ -188,6 +442,7 @@ class BackendWhatsAppClient(
     backendUrl: String,
     idToken: String,
     extraction: VoiceTaskExtraction,
+    organizationId: String? = null,
   ): Result<RoutingRecommendation> = withContext(Dispatchers.IO) {
     runCatching {
       val base = normalizeBaseUrl(backendUrl)
@@ -212,7 +467,7 @@ class BackendWhatsAppClient(
       val req = Request.Builder()
         .url("$base/api/routing/recommend")
         .post(payload.toString().toRequestBody(jsonMedia))
-        .header("Authorization", "Bearer $idToken")
+        .withTenantHeaders(idToken, organizationId)
         .build()
 
       httpClient.newCall(req).execute().use { resp ->
@@ -244,6 +499,7 @@ class BackendWhatsAppClient(
     teamName: String,
     transcript: String,
     autoSendWhatsapp: Boolean,
+    organizationId: String? = null,
   ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
     runCatching {
       val base = normalizeBaseUrl(backendUrl)
@@ -267,7 +523,7 @@ class BackendWhatsAppClient(
       val req = Request.Builder()
         .url("$base/api/voice-tasks/$draftId/confirm")
         .post(payload.toString().toRequestBody(jsonMedia))
-        .header("Authorization", "Bearer $idToken")
+        .withTenantHeaders(idToken, organizationId)
         .build()
 
       httpClient.newCall(req).execute().use { resp ->
@@ -292,13 +548,14 @@ class BackendWhatsAppClient(
     backendUrl: String,
     idToken: String,
     draftId: String,
+    organizationId: String? = null,
   ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
       val base = normalizeBaseUrl(backendUrl)
       val req = Request.Builder()
         .url("$base/api/voice-tasks/$draftId/cancel")
         .post("{}".toRequestBody(jsonMedia))
-        .header("Authorization", "Bearer $idToken")
+        .withTenantHeaders(idToken, organizationId)
         .build()
       httpClient.newCall(req).execute().use { resp ->
         val rawBody = resp.body?.string().orEmpty()
@@ -314,6 +571,7 @@ class BackendWhatsAppClient(
     idToken: String,
     taskId: String,
     assignmentIds: List<String>? = null,
+    organizationId: String? = null,
   ): Result<String> = withContext(Dispatchers.IO) {
     runCatching {
       val base = normalizeBaseUrl(backendUrl)
@@ -326,7 +584,7 @@ class BackendWhatsAppClient(
       val req = Request.Builder()
         .url("$base/api/whatsapp/send-task")
         .post(payload.toString().toRequestBody(jsonMedia))
-        .header("Authorization", "Bearer $idToken")
+        .withTenantHeaders(idToken, organizationId)
         .build()
       httpClient.newCall(req).execute().use { resp ->
         val rawBody = resp.body?.string().orEmpty()
@@ -345,13 +603,14 @@ class BackendWhatsAppClient(
     idToken: String,
     taskId: String,
     assignmentId: String,
+    organizationId: String? = null,
   ): Result<String> = withContext(Dispatchers.IO) {
     runCatching {
       val base = normalizeBaseUrl(backendUrl)
       val req = Request.Builder()
         .url("$base/api/tasks/$taskId/assignments/$assignmentId/remind")
         .post("{}".toRequestBody(jsonMedia))
-        .header("Authorization", "Bearer $idToken")
+        .withTenantHeaders(idToken, organizationId)
         .build()
       httpClient.newCall(req).execute().use { resp ->
         val rawBody = resp.body?.string().orEmpty()
@@ -374,6 +633,7 @@ class BackendWhatsAppClient(
     assignmentId: String,
     decision: String,
     reviewRemarks: String,
+    organizationId: String? = null,
   ): Result<String> = withContext(Dispatchers.IO) {
     runCatching {
       val base = normalizeBaseUrl(backendUrl)
@@ -384,7 +644,7 @@ class BackendWhatsAppClient(
       val req = Request.Builder()
         .url("$base/api/tasks/$taskId/assignments/$assignmentId/review")
         .post(payload.toString().toRequestBody(jsonMedia))
-        .header("Authorization", "Bearer $idToken")
+        .withTenantHeaders(idToken, organizationId)
         .build()
       httpClient.newCall(req).execute().use { resp ->
         val rawBody = resp.body?.string().orEmpty()
@@ -404,6 +664,7 @@ class BackendWhatsAppClient(
     backendUrl: String,
     idToken: String,
     toPhoneE164: String,
+    organizationId: String? = null,
   ): Result<WhatsappTestDispatchResult> = withContext(Dispatchers.IO) {
     runCatching {
       val base = normalizeBaseUrl(backendUrl)
@@ -415,7 +676,7 @@ class BackendWhatsAppClient(
       val req = Request.Builder()
         .url("$base/api/whatsapp/test-send")
         .post(payload.toString().toRequestBody(jsonMedia))
-        .header("Authorization", "Bearer $idToken")
+        .withTenantHeaders(idToken, organizationId)
         .build()
       httpClient.newCall(req).execute().use { resp ->
         val rawBody = resp.body?.string().orEmpty()
@@ -559,6 +820,55 @@ class BackendWhatsAppClient(
     val v = optString(key, "").trim()
     return v.ifEmpty { null }
   }
+
+  private fun parseOrganization(obj: JSONObject): Organization = Organization(
+    id = obj.optString("organizationId", ""),
+    organizationId = obj.optString("organizationId", ""),
+    name = obj.optString("name", ""),
+    slug = obj.optString("slug", ""),
+    planTier = obj.optString("planTier", "FREE"),
+    status = obj.optString("status", "ACTIVE"),
+    ownerUserId = obj.optString("ownerUserId", ""),
+    bootstrapped = obj.optBoolean("bootstrapped", false),
+    defaultDepartments = obj.optJSONArray("defaultDepartments").toStringList(),
+    createdBy = obj.optString("createdBy", ""),
+  )
+
+  private fun parseMembership(obj: JSONObject): OrganizationMembership = OrganizationMembership(
+    id = obj.optString("membershipId", ""),
+    membershipId = obj.optString("membershipId", ""),
+    organizationId = obj.optString("organizationId", ""),
+    organizationName = obj.optString("organizationName", ""),
+    userId = obj.optString("userId", ""),
+    email = obj.optString("email", ""),
+    displayName = obj.optString("displayName", ""),
+    role = obj.optString("role", TenantRole.EMPLOYEE.name),
+    departmentId = obj.optString("departmentId", ""),
+    department = obj.optString("department", ""),
+    reportingManagerId = obj.optString("reportingManagerId", ""),
+    reportingManagerName = obj.optString("reportingManagerName", ""),
+    managerUids = obj.optJSONArray("managerUids").toStringList(),
+    active = obj.optBoolean("active", true),
+    invitedBy = obj.optString("invitedBy", ""),
+    invitationId = obj.optString("invitationId", ""),
+  )
+
+  private fun parseInvitation(obj: JSONObject): OrganizationInvitation = OrganizationInvitation(
+    id = obj.optString("invitationId", ""),
+    invitationId = obj.optString("invitationId", ""),
+    organizationId = obj.optString("organizationId", ""),
+    organizationName = obj.optString("organizationName", ""),
+    email = obj.optString("email", ""),
+    name = obj.optString("name", ""),
+    whatsappNumber = obj.optString("whatsappNumber", ""),
+    role = obj.optString("role", TenantRole.EMPLOYEE.name),
+    departmentId = obj.optString("departmentId", ""),
+    department = obj.optString("department", ""),
+    status = obj.optString("status", "PENDING"),
+    invitedBy = obj.optString("invitedBy", ""),
+    invitedByName = obj.optString("invitedByName", ""),
+    acceptedByUserId = obj.optString("acceptedByUserId", ""),
+  )
 
   private fun extractError(rawBody: String, statusCode: Int): String {
     return try {

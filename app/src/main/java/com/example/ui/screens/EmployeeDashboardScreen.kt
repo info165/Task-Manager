@@ -71,6 +71,7 @@ fun EmployeeDashboardScreen(
   assignments: List<TaskAssignment>,
   currentUserId: String,
   onOpenTaskDetail: (String) -> Unit,
+  organizationName: String = "",
   modifier: Modifier = Modifier,
 ) {
   var selectedBucket by remember { mutableStateOf(EmployeeTaskBucket.MY_TASKS) }
@@ -108,8 +109,9 @@ fun EmployeeDashboardScreen(
             style = MaterialTheme.typography.headlineSmall,
             color = MaterialTheme.colorScheme.onBackground,
           )
+          val orgPrefix = if (organizationName.isNotBlank()) "$organizationName • " else ""
           Text(
-            text = "${profile.department} • WhatsApp: ${profile.whatsappNumber.ifBlank { "Not configured" }}",
+            text = "$orgPrefix${profile.department} • WhatsApp: ${profile.whatsappNumber.ifBlank { "Not configured" }}",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )

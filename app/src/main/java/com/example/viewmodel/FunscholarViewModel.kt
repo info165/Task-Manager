@@ -9,17 +9,24 @@ import com.example.data.FunscholarRepository
 import com.example.data.UnauthorizedAccountException
 import com.example.model.AvailabilityStatus
 import com.example.model.DateFormatUtils
+import com.example.model.FirestoreDiagnosticsInfo
 import com.example.model.IntegrationHealthReport
 import com.example.model.IntegrationSettingsDoc
+import com.example.model.Organization
+import com.example.model.OrganizationInvitation
+import com.example.model.OrganizationMembership
+import com.example.model.OrganizationsMeResponse
 import com.example.model.RoutingRecommendation
 import com.example.model.RoutingRule
 import com.example.model.SpeechLanguageOption
+import com.example.model.SyncStatus
 import com.example.model.TaskAssignment
 import com.example.model.TaskEvent
 import com.example.model.TaskItem
 import com.example.model.TaskPriority
 import com.example.model.TaskStatus
 import com.example.model.Team
+import com.example.model.TenantRole
 import com.example.model.UiState
 import com.example.model.UserProfile
 import com.example.model.UserRole
@@ -44,6 +51,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -99,6 +107,14 @@ enum class ReportDateRange(val label: String, val days: Int?) {
   ALL("All Time", null),
 }
 
+private data class TenantScope(
+  val orgId: String,
+  val tenantRole: TenantRole,
+  val profile: UserProfile?,
+  val isReady: Boolean,
+  val errorMessage: String?,
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class FunscholarViewModel(
   private val repository: FunscholarRepository,
@@ -118,6 +134,17 @@ class FunscholarViewModel(
   private val _unauthorizedError = MutableStateFlow<String?>(null)
   val unauthorizedError: StateFlow<String?> = _unauthorizedError.asStateFlow()
 
+  private val _isWorkspaceLoading = MutableStateFlow(true)
+  val isWorkspaceLoading: StateFlow<Boolean> = _isWorkspaceLoading.asStateFlow()
+
+  private val _workspaceState = MutableStateFlow<OrganizationsMeResponse?>(null)
+  val workspaceState: StateFlow<OrganizationsMeResponse?> = _workspaceState.asStateFlow()
+
+  private val _selectedOrgIdOverride = MutableStateFlow<String?>(null)
+
+  private val _diagnosticsInfo = MutableStateFlow<FirestoreDiagnosticsInfo?>(null)
+  val diagnosticsInfo: StateFlow<FirestoreDiagnosticsInfo?> = _diagnosticsInfo.asStateFlow()
+
   private val _voiceDraft = MutableStateFlow<VoiceTaskDraftResult?>(null)
   val voiceDraft: StateFlow<VoiceTaskDraftResult?> = _voiceDraft.asStateFlow()
 
@@ -133,8 +160,15 @@ class FunscholarViewModel(
   private val _whatsappIntegrationError = MutableStateFlow<String?>(null)
   val whatsappIntegrationError: StateFlow<String?> = _whatsappIntegrationError.asStateFlow()
 
+  val syncStatus: StateFlow<SyncStatus> = repository.syncStatus
+  val persistenceError: StateFlow<String?> = repository.lastPersistenceError
+
   init {
     ensureProfileLoaded()
+  }
+
+  fun clearPersistenceError() {
+    repository.clearPersistenceError()
   }
 
   fun retryProfileInitialization() {
@@ -145,6 +179,7 @@ class FunscholarViewModel(
 
   private fun ensureProfileLoaded() {
     viewModelScope.launch {
+      _isWorkspaceLoading.value = true
       val firebaseUser = Firebase.auth.currentUser
       if (firebaseUser != null && firebaseUser.uid == currentUserId) {
         val result = repository.ensureCurrentUserProfile(firebaseUser)
@@ -155,11 +190,30 @@ class FunscholarViewModel(
           } else {
             _profileEnsureError.value = err?.localizedMessage ?: "Failed to load your Task Manager profile."
           }
+          _isWorkspaceLoading.value = false
         } else {
           _profileEnsureError.value = null
           _unauthorizedError.value = null
+          _workspaceState.value = runCatching {
+            repository.workspace.fetchWorkspaceState(firebaseUser)
+          }.getOrNull()
+          _isWorkspaceLoading.value = false
         }
+      } else {
+        _isWorkspaceLoading.value = false
       }
+    }
+  }
+
+  fun refreshWorkspace() {
+    viewModelScope.launch {
+      val firebaseUser = Firebase.auth.currentUser ?: return@launch
+      if (firebaseUser.uid != currentUserId) return@launch
+      _isWorkspaceLoading.value = true
+      _workspaceState.value = runCatching {
+        repository.workspace.fetchWorkspaceState(firebaseUser)
+      }.getOrNull()
+      _isWorkspaceLoading.value = false
     }
   }
 
@@ -179,85 +233,246 @@ class FunscholarViewModel(
     initialValue = UiState.Loading,
   )
 
-  val effectiveRole: StateFlow<UserRole> = combine(
+  val memberships: StateFlow<List<OrganizationMembership>> = combine(
+    repository.workspace.observeMemberships(currentUserId).catch { emit(emptyList()) },
+    _workspaceState,
+  ) { live, fallback ->
+    if (live.isNotEmpty()) live else fallback?.memberships.orEmpty()
+  }.stateIn(
+    scope = viewModelScope,
+    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+    initialValue = emptyList(),
+  )
+
+  val organizations: StateFlow<List<Organization>> = combine(memberships, _workspaceState) { mems, ws ->
+    mems to ws?.organizations.orEmpty()
+  }.flatMapLatest { (mems, cachedOrgs) ->
+    if (mems.isEmpty()) {
+      flowOf(cachedOrgs)
+    } else {
+      val fetched = runCatching { repository.workspace.fetchOrganizationsForMemberships(mems) }.getOrDefault(emptyList())
+      val merged = linkedMapOf<String, Organization>()
+      cachedOrgs.forEach { merged[it.organizationId.ifBlank { it.id }] = it }
+      fetched.forEach { merged[it.organizationId.ifBlank { it.id }] = it }
+      flowOf(merged.values.toList())
+    }
+  }.stateIn(
+    scope = viewModelScope,
+    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+    initialValue = emptyList(),
+  )
+
+  val pendingInvitations: StateFlow<List<OrganizationInvitation>> = _workspaceState
+    .map { it?.pendingInvitations.orEmpty() }
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+      initialValue = emptyList(),
+    )
+
+  val activeOrganizationId: StateFlow<String> = combine(
     currentUserState,
+    memberships,
+    _workspaceState,
+    _selectedOrgIdOverride,
+  ) { profileState, mems, ws, overrideId ->
+    val profile = (profileState as? UiState.Success)?.data
+    val memIds = mems.map { it.organizationId }.filter { it.isNotBlank() }.toSet()
+    val candidates = listOfNotNull(
+      overrideId?.takeIf { it.isNotBlank() },
+      profile?.activeOrganizationId?.takeIf { it.isNotBlank() },
+      ws?.activeOrganizationId?.takeIf { it.isNotBlank() },
+      mems.firstOrNull()?.organizationId?.takeIf { it.isNotBlank() },
+    )
+    if (memIds.isNotEmpty()) {
+      candidates.firstOrNull { it in memIds } ?: mems.first().organizationId
+    } else {
+      candidates.firstOrNull() ?: ""
+    }
+  }.distinctUntilChanged().stateIn(
+    scope = viewModelScope,
+    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+    initialValue = "",
+  )
+
+  val activeOrganization: StateFlow<Organization?> = combine(organizations, activeOrganizationId) { orgs, activeId ->
+    if (activeId.isBlank()) null
+    else orgs.firstOrNull { (it.organizationId.ifBlank { it.id }) == activeId }
+  }.stateIn(
+    scope = viewModelScope,
+    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+    initialValue = null,
+  )
+
+  val activeTenantRole: StateFlow<TenantRole> = combine(
+    currentUserState,
+    memberships,
+    activeOrganizationId,
+  ) { profileState, mems, orgId ->
+    val profile = (profileState as? UiState.Success)?.data
+    if (profile?.isPlatformSuperAdmin == true) {
+      TenantRole.PLATFORM_SUPER_ADMIN
+    } else {
+      val matchingMem = mems.firstOrNull { it.organizationId == orgId }
+      matchingMem?.tenantRoleEnum ?: (profile?.tenantRoleEnum ?: TenantRole.EMPLOYEE)
+    }
+  }.distinctUntilChanged().stateIn(
+    scope = viewModelScope,
+    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+    initialValue = TenantRole.EMPLOYEE,
+  )
+
+  val needsOrganizationSetup: StateFlow<Boolean> = combine(
+    currentUserState,
+    isWorkspaceLoading,
+    memberships,
+    activeOrganizationId,
+  ) { profileState, wsLoading, mems, activeId ->
+    val profile = (profileState as? UiState.Success)?.data
+    profile != null && !wsLoading && mems.isEmpty() && activeId.isBlank()
+  }.stateIn(
+    scope = viewModelScope,
+    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+    initialValue = false,
+  )
+
+  val effectiveRole: StateFlow<UserRole> = combine(
+    activeTenantRole,
     _previewRoleOverride,
-  ) { profileState, override ->
-    val actualRole = (profileState as? UiState.Success)?.data?.roleEnum ?: UserRole.EMPLOYEE
-    if (actualRole == UserRole.ADMIN && override != null) override else actualRole
+  ) { tenantRole, override ->
+    val actualRole = tenantRole.toLegacyRole()
+    if (tenantRole.isOrgAdmin && override != null) override else actualRole
   }.stateIn(
     scope = viewModelScope,
     started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
     initialValue = UserRole.EMPLOYEE,
   )
 
-  val usersState: StateFlow<UiState<List<UserProfile>>> = currentUserState
-    .flatMapLatest { profileState ->
-      when (profileState) {
-        is UiState.Loading -> flowOf(UiState.Loading)
-        is UiState.Error -> flowOf(UiState.Error(profileState.message))
-        is UiState.Success -> {
-          val role = profileState.data?.roleEnum ?: UserRole.EMPLOYEE
-          repository.observeUsers(currentUserId, role).toUiState("employees")
-        }
-      }
+  private val tenantScope: StateFlow<TenantScope> = combine(
+    currentUserState,
+    activeOrganizationId,
+    activeTenantRole,
+  ) { profileState, orgId, tenantRole ->
+    when (profileState) {
+      is UiState.Loading -> TenantScope(orgId, tenantRole, null, isReady = false, errorMessage = null)
+      is UiState.Error -> TenantScope(orgId, tenantRole, null, isReady = false, errorMessage = profileState.message)
+      is UiState.Success -> TenantScope(orgId, tenantRole, profileState.data, isReady = true, errorMessage = null)
     }
-    .stateIn(
-      scope = viewModelScope,
-      started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-      initialValue = UiState.Loading,
-    )
+  }.stateIn(
+    scope = viewModelScope,
+    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+    initialValue = TenantScope("", TenantRole.EMPLOYEE, null, isReady = false, errorMessage = null),
+  )
 
-  val teamsState: StateFlow<UiState<List<Team>>> = repository.observeTeams(currentUserId)
-    .toUiState("teams")
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
-
-  val tasksState: StateFlow<UiState<List<TaskItem>>> = repository.observeTasks(currentUserId)
-    .toUiState("tasks")
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
-
-  val assignmentsState: StateFlow<UiState<List<TaskAssignment>>> = repository.observeAssignments(currentUserId)
-    .toUiState("assignments")
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
-
-  val taskEventsState: StateFlow<UiState<List<TaskEvent>>> = repository.observeAllTaskEvents(currentUserId)
-    .toUiState("task events")
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
-
-  val whatsappMessagesState: StateFlow<UiState<List<WhatsappMessageLog>>> = repository.observeWhatsappMessages(currentUserId)
-    .toUiState("WhatsApp logs")
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
-
-  val whatsappConfigState: StateFlow<UiState<WhatsappConfig>> = repository.observeWhatsappConfig()
-    .toUiState("WhatsApp settings")
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
-
-  val departmentsState: StateFlow<UiState<List<String>>> = repository.observeDepartments()
-    .toUiState("departments")
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
-
-  val routingRulesState: StateFlow<UiState<List<RoutingRule>>> = currentUserState
-    .flatMapLatest { profileState ->
-      when (profileState) {
-        is UiState.Loading -> flowOf(UiState.Loading)
-        is UiState.Error -> flowOf(UiState.Error(profileState.message))
-        is UiState.Success -> {
-          val role = profileState.data?.roleEnum ?: UserRole.EMPLOYEE
-          repository.observeRoutingRules(currentUserId, role).toUiState("routing rules")
-        }
+  val usersState: StateFlow<UiState<List<UserProfile>>> = tenantScope
+    .flatMapLatest { scope ->
+      when {
+        scope.errorMessage != null -> flowOf(UiState.Error(scope.errorMessage))
+        !scope.isReady -> flowOf(UiState.Loading)
+        scope.orgId.isBlank() -> flowOf(UiState.Success(emptyList()))
+        else -> repository.observeUsers(currentUserId, scope.orgId, scope.tenantRole).toUiState("employees")
       }
     }
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
-  val integrationSettingsState: StateFlow<UiState<IntegrationSettingsDoc>> = currentUserState
-    .flatMapLatest { profileState ->
-      when (profileState) {
-        is UiState.Loading -> flowOf(UiState.Loading)
-        is UiState.Error -> flowOf(UiState.Error(profileState.message))
-        is UiState.Success -> {
-          val role = profileState.data?.roleEnum ?: UserRole.EMPLOYEE
-          repository.observeIntegrationSettings(currentUserId, role).toUiState("integration settings")
-        }
+  val teamsState: StateFlow<UiState<List<Team>>> = tenantScope
+    .flatMapLatest { scope ->
+      when {
+        scope.errorMessage != null -> flowOf(UiState.Error(scope.errorMessage))
+        !scope.isReady -> flowOf(UiState.Loading)
+        scope.orgId.isBlank() -> flowOf(UiState.Success(emptyList()))
+        else -> repository.observeTeams(currentUserId, scope.orgId).toUiState("teams")
+      }
+    }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
+
+  val tasksState: StateFlow<UiState<List<TaskItem>>> = tenantScope
+    .flatMapLatest { scope ->
+      when {
+        scope.errorMessage != null -> flowOf(UiState.Error(scope.errorMessage))
+        !scope.isReady -> flowOf(UiState.Loading)
+        scope.orgId.isBlank() -> flowOf(UiState.Success(emptyList()))
+        else -> repository.observeTasks(currentUserId, scope.orgId, scope.tenantRole).toUiState("tasks")
+      }
+    }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
+
+  val assignmentsState: StateFlow<UiState<List<TaskAssignment>>> = tenantScope
+    .flatMapLatest { scope ->
+      when {
+        scope.errorMessage != null -> flowOf(UiState.Error(scope.errorMessage))
+        !scope.isReady -> flowOf(UiState.Loading)
+        scope.orgId.isBlank() -> flowOf(UiState.Success(emptyList()))
+        else -> repository.observeAssignments(currentUserId, scope.orgId, scope.tenantRole).toUiState("assignments")
+      }
+    }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
+
+  val taskEventsState: StateFlow<UiState<List<TaskEvent>>> = tenantScope
+    .flatMapLatest { scope ->
+      when {
+        scope.errorMessage != null -> flowOf(UiState.Error(scope.errorMessage))
+        !scope.isReady -> flowOf(UiState.Loading)
+        scope.orgId.isBlank() -> flowOf(UiState.Success(emptyList()))
+        else -> repository.observeAllTaskEvents(currentUserId, scope.orgId, scope.tenantRole).toUiState("task events")
+      }
+    }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
+
+  val whatsappMessagesState: StateFlow<UiState<List<WhatsappMessageLog>>> = tenantScope
+    .flatMapLatest { scope ->
+      when {
+        scope.errorMessage != null -> flowOf(UiState.Error(scope.errorMessage))
+        !scope.isReady -> flowOf(UiState.Loading)
+        scope.orgId.isBlank() -> flowOf(UiState.Success(emptyList()))
+        else -> repository.observeWhatsappMessages(
+          uid = currentUserId,
+          organizationId = scope.orgId,
+          isPlatformSuperAdmin = scope.profile?.isPlatformSuperAdmin == true,
+        ).toUiState("WhatsApp logs")
+      }
+    }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
+
+  val whatsappConfigState: StateFlow<UiState<WhatsappConfig>> = tenantScope
+    .flatMapLatest { scope ->
+      when {
+        scope.errorMessage != null -> flowOf(UiState.Error(scope.errorMessage))
+        !scope.isReady -> flowOf(UiState.Loading)
+        else -> repository.observeWhatsappConfig(currentUserId, scope.orgId, scope.tenantRole).toUiState("WhatsApp settings")
+      }
+    }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
+
+  val departmentsState: StateFlow<UiState<List<String>>> = tenantScope
+    .flatMapLatest { scope ->
+      when {
+        scope.errorMessage != null -> flowOf(UiState.Error(scope.errorMessage))
+        !scope.isReady -> flowOf(UiState.Loading)
+        scope.orgId.isBlank() -> flowOf(UiState.Success(FunscholarRepository.DEFAULT_DEPARTMENTS))
+        else -> repository.observeDepartments(currentUserId, scope.orgId).toUiState("departments")
+      }
+    }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
+
+  val routingRulesState: StateFlow<UiState<List<RoutingRule>>> = tenantScope
+    .flatMapLatest { scope ->
+      when {
+        scope.errorMessage != null -> flowOf(UiState.Error(scope.errorMessage))
+        !scope.isReady -> flowOf(UiState.Loading)
+        scope.orgId.isBlank() -> flowOf(UiState.Success(emptyList()))
+        else -> repository.observeRoutingRules(currentUserId, scope.orgId, scope.tenantRole).toUiState("routing rules")
+      }
+    }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
+
+  val integrationSettingsState: StateFlow<UiState<IntegrationSettingsDoc>> = tenantScope
+    .flatMapLatest { scope ->
+      when {
+        scope.errorMessage != null -> flowOf(UiState.Error(scope.errorMessage))
+        !scope.isReady -> flowOf(UiState.Loading)
+        scope.orgId.isBlank() -> flowOf(UiState.Success(IntegrationSettingsDoc()))
+        else -> repository.observeIntegrationSettings(currentUserId, scope.orgId, scope.tenantRole).toUiState("integration settings")
       }
     }
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
@@ -265,6 +480,142 @@ class FunscholarViewModel(
   fun setAdminPreviewRole(role: UserRole?) {
     _previewRoleOverride.value = role
   }
+
+  // --- WORKSPACE / ORGANIZATION ACTIONS ---
+
+  fun createOrganization(
+    organizationName: String,
+    ownerName: String,
+    whatsappNumber: String,
+    onSuccess: () -> Unit = {},
+  ) {
+    viewModelScope.launch {
+      _isBusy.value = true
+      val res = repository.workspace.createOrganization(organizationName, ownerName, whatsappNumber)
+      _isBusy.value = false
+      res.onSuccess { org ->
+        val newOrgId = org.organizationId.ifBlank { org.id }
+        _selectedOrgIdOverride.value = newOrgId
+        _integrationHealth.value = null
+        _lastTestDispatch.value = null
+        _voiceDraft.value = null
+        _previewRoleOverride.value = null
+        refreshWorkspace()
+        _actionMessage.emit("Created workspace: ${org.name}")
+        onSuccess()
+      }.onFailure { err ->
+        _actionMessage.emit(err.localizedMessage ?: "Failed to create organization")
+      }
+    }
+  }
+
+  fun switchOrganization(orgId: String) {
+    if (orgId.isBlank() || orgId == activeOrganizationId.value) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      val res = repository.workspace.switchActiveOrganization(orgId)
+      _isBusy.value = false
+      res.onSuccess {
+        _selectedOrgIdOverride.value = orgId
+        _integrationHealth.value = null
+        _lastTestDispatch.value = null
+        _voiceDraft.value = null
+        _previewRoleOverride.value = null
+        _diagnosticsInfo.value = null
+        refreshWorkspace()
+        _actionMessage.emit("Switched active organization.")
+      }.onFailure { err ->
+        _actionMessage.emit(err.localizedMessage ?: "Failed to switch organization")
+      }
+    }
+  }
+
+  fun inviteMember(
+    inviteEmail: String,
+    inviteName: String,
+    whatsappNumber: String,
+    role: TenantRole,
+    department: String,
+    onSuccess: () -> Unit = {},
+  ) {
+    val orgId = activeOrganizationId.value
+    val orgName = activeOrganization.value?.name.orEmpty().ifBlank { orgId }
+    val actor = (currentUserState.value as? UiState.Success)?.data ?: return
+    if (orgId.isBlank()) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      val res = repository.workspace.createInvitation(
+        orgId = orgId,
+        orgName = orgName,
+        actorProfile = actor,
+        inviteEmail = inviteEmail,
+        inviteName = inviteName,
+        whatsappNumber = whatsappNumber,
+        role = role,
+        department = department,
+      )
+      _isBusy.value = false
+      res.onSuccess {
+        _actionMessage.emit("Invitation sent to $inviteEmail ($role)")
+        onSuccess()
+      }.onFailure { err ->
+        _actionMessage.emit(err.localizedMessage ?: "Failed to create invitation")
+      }
+    }
+  }
+
+  fun acceptInvitation(invitation: OrganizationInvitation, onSuccess: () -> Unit = {}) {
+    viewModelScope.launch {
+      _isBusy.value = true
+      val res = repository.workspace.acceptInvitation(invitation)
+      _isBusy.value = false
+      res.onSuccess { orgId ->
+        _selectedOrgIdOverride.value = orgId
+        _integrationHealth.value = null
+        _lastTestDispatch.value = null
+        _voiceDraft.value = null
+        _previewRoleOverride.value = null
+        refreshWorkspace()
+        _actionMessage.emit("Joined ${invitation.organizationName.ifBlank { orgId }}")
+        onSuccess()
+      }.onFailure { err ->
+        _actionMessage.emit(err.localizedMessage ?: "Failed to accept invitation")
+      }
+    }
+  }
+
+  fun migrateLegacyData() {
+    val orgId = activeOrganizationId.value
+    if (orgId.isBlank()) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      val res = repository.workspace.migrateLegacyData(orgId)
+      _isBusy.value = false
+      res.onSuccess { msg ->
+        refreshWorkspace()
+        _actionMessage.emit(msg)
+      }.onFailure { err ->
+        _actionMessage.emit(err.localizedMessage ?: "Legacy migration failed")
+      }
+    }
+  }
+
+  fun runFirestoreDiagnostics(expectedDatabaseId: String) {
+    val orgId = activeOrganizationId.value.takeIf { it.isNotBlank() }
+    viewModelScope.launch {
+      _isBusy.value = true
+      val res = repository.workspace.runFirestoreDiagnostics(expectedDatabaseId, orgId)
+      _isBusy.value = false
+      res.onSuccess { info ->
+        _diagnosticsInfo.value = info
+        _actionMessage.emit(info.message.ifBlank { "Firestore connected: ${info.firestoreDatabaseId}" })
+      }.onFailure { err ->
+        _actionMessage.emit(err.localizedMessage ?: "Firestore diagnostic failed")
+      }
+    }
+  }
+
+  // --- METRICS & REPORTING ---
 
   fun computeAdminMetrics(
     users: List<UserProfile>,
@@ -375,7 +726,7 @@ class FunscholarViewModel(
     }
   }
 
-  // --- ACTIONS ---
+  // --- DOMAIN ACTIONS ---
 
   fun saveEmployee(
     existingId: String?,
@@ -398,6 +749,7 @@ class FunscholarViewModel(
     whatsappNotificationConsent: Boolean = true,
   ) = runMutation(if (existingId == null) "Employee added" else "Employee updated", onSuccess) {
     repository.saveEmployee(
+      organizationId = activeOrganizationId.value,
       existingId = existingId,
       name = name,
       email = email,
@@ -420,7 +772,7 @@ class FunscholarViewModel(
 
   fun toggleEmployeeActive(userId: String, active: Boolean) =
     runMutation(if (active) "Employee activated" else "Employee deactivated") {
-      repository.toggleEmployeeActive(userId, active)
+      repository.toggleEmployeeActive(activeOrganizationId.value, userId, active)
     }
 
   fun updateOwnContactAndNotifications(
@@ -431,7 +783,14 @@ class FunscholarViewModel(
     fcmToken: String? = null,
     onSuccess: () -> Unit = {},
   ) = runMutation("Profile settings saved", onSuccess) {
-    repository.updateOwnContactAndNotifications(name, mobileRaw, whatsappRaw, notificationsEnabled, fcmToken)
+    repository.updateOwnContactAndNotifications(
+      organizationId = activeOrganizationId.value,
+      name = name,
+      mobileRaw = mobileRaw,
+      whatsappRaw = whatsappRaw,
+      notificationsEnabled = notificationsEnabled,
+      fcmToken = fcmToken,
+    )
   }
 
   fun saveTeam(
@@ -442,7 +801,7 @@ class FunscholarViewModel(
     members: List<UserProfile>,
     onSuccess: () -> Unit = {},
   ) = runMutation(if (existingId == null) "Team created" else "Team updated", onSuccess) {
-    repository.saveTeam(existingId, name, department, leader, members)
+    repository.saveTeam(activeOrganizationId.value, existingId, name, department, leader, members)
   }
 
   fun createTask(
@@ -458,9 +817,11 @@ class FunscholarViewModel(
     onSuccess: (String) -> Unit = {},
   ) {
     val actor = (currentUserState.value as? UiState.Success)?.data ?: return
+    val orgId = activeOrganizationId.value
     viewModelScope.launch {
       _isBusy.value = true
       val res = repository.createTaskWithAssignments(
+        organizationId = orgId,
         actorProfile = actor,
         title = title,
         description = description,
@@ -498,6 +859,7 @@ class FunscholarViewModel(
     val actor = (currentUserState.value as? UiState.Success)?.data ?: return
     runMutation("Assignment marked ${newStatus.label}") {
       repository.updateAssignmentByEmployee(
+        organizationId = activeOrganizationId.value,
         actorProfile = actor,
         assignment = assignment,
         newStatus = newStatus,
@@ -518,6 +880,7 @@ class FunscholarViewModel(
     val actor = (currentUserState.value as? UiState.Success)?.data ?: return
     runMutation("Assignment ${decision.label}") {
       repository.reviewAssignmentByManagerOrAdmin(
+        organizationId = activeOrganizationId.value,
         actorProfile = actor,
         task = task,
         assignment = assignment,
@@ -536,21 +899,28 @@ class FunscholarViewModel(
   ) {
     val actor = (currentUserState.value as? UiState.Success)?.data ?: return
     runMutation("Task priority & deadline updated") {
-      repository.updateTaskPriorityAndDeadline(actor, task, assignments, newPriority, newDeadlineMillis)
+      repository.updateTaskPriorityAndDeadline(
+        organizationId = activeOrganizationId.value,
+        actorProfile = actor,
+        task = task,
+        assignments = assignments,
+        newPriority = newPriority,
+        newDeadlineMillis = newDeadlineMillis,
+      )
     }
   }
 
   fun reassignTask(task: TaskItem, newEmployee: UserProfile) {
     val actor = (currentUserState.value as? UiState.Success)?.data ?: return
     runMutation("Added ${newEmployee.name} to ${task.taskCode}") {
-      repository.reassignTaskToEmployee(actor, task, newEmployee)
+      repository.reassignTaskToEmployee(activeOrganizationId.value, actor, task, newEmployee)
     }
   }
 
   fun addTaskComment(task: TaskItem, comment: String, onSuccess: () -> Unit = {}) {
     val actor = (currentUserState.value as? UiState.Success)?.data ?: return
     runMutation("Comment posted", onSuccess) {
-      repository.addTaskComment(actor, task, comment)
+      repository.addTaskComment(activeOrganizationId.value, actor, task, comment)
     }
   }
 
@@ -558,7 +928,7 @@ class FunscholarViewModel(
     val actor = (currentUserState.value as? UiState.Success)?.data ?: return
     viewModelScope.launch {
       _isBusy.value = true
-      val res = repository.sendReminderMock(actor, task, assignment)
+      val res = repository.sendReminderMock(activeOrganizationId.value, actor, task, assignment)
       _isBusy.value = false
       res.onSuccess { msg ->
         _actionMessage.emit(msg)
@@ -573,21 +943,54 @@ class FunscholarViewModel(
     backendServiceUrl: String,
     webhookEndpoint: String,
     autoSendOnAssign: Boolean,
-  ) = runMutation("WhatsApp integration settings saved") {
-    repository.saveWhatsappConfig(businessPhoneRaw, backendServiceUrl, webhookEndpoint, autoSendOnAssign)
+  ) {
+    val orgId = activeOrganizationId.value
+    viewModelScope.launch {
+      _isBusy.value = true
+      val res = try {
+        repository.saveWhatsappConfig(
+          organizationId = orgId,
+          businessPhoneRaw = businessPhoneRaw,
+          backendServiceUrl = backendServiceUrl,
+          webhookEndpoint = webhookEndpoint,
+          autoSendOnAssign = autoSendOnAssign,
+        )
+      } catch (e: CancellationException) {
+        _isBusy.value = false
+        throw e
+      } catch (e: Exception) {
+        Result.failure(e)
+      }
+      _isBusy.value = false
+      res.onSuccess { msg ->
+        _actionMessage.emit(msg)
+        val cleanUrl = backendServiceUrl.trim().trimEnd('/')
+        if (cleanUrl.isNotBlank()) {
+          checkWhatsappBackendHealth(cleanUrl)
+        } else {
+          _integrationHealth.value = null
+          _whatsappIntegrationError.value = null
+        }
+      }.onFailure { err ->
+        _actionMessage.emit(err.localizedMessage ?: "Failed to save WhatsApp settings")
+      }
+    }
   }
 
   fun checkWhatsappBackendHealth(backendUrlOverride: String? = null) {
+    val orgId = activeOrganizationId.value.takeIf { it.isNotBlank() }
     viewModelScope.launch {
       _isBusy.value = true
       _whatsappIntegrationError.value = null
-      val res = repository.fetchIntegrationHealth(backendUrlOverride)
+      val res = repository.fetchIntegrationHealth(orgId, backendUrlOverride)
       _isBusy.value = false
       res.onSuccess { report ->
         _integrationHealth.value = report
         val prefix = if (report.connected) "LIVE CONNECTED" else "${report.providerMode} (${report.status})"
-        _actionMessage.emit("$prefix: ${report.details}")
+        val summary = report.details.ifBlank { "Backend health refreshed (${report.backendStatus})." }
+        _actionMessage.emit("$prefix: $summary")
       }.onFailure { err ->
+        _integrationHealth.value = null
         val msg = err.localizedMessage ?: "Backend health check failed"
         _whatsappIntegrationError.value = msg
         _actionMessage.emit(msg)
@@ -596,10 +999,11 @@ class FunscholarViewModel(
   }
 
   fun sendWhatsappTestMessage(backendUrlOverride: String?, toPhoneRaw: String) {
+    val orgId = activeOrganizationId.value.takeIf { it.isNotBlank() }
     viewModelScope.launch {
       _isBusy.value = true
       _whatsappIntegrationError.value = null
-      val res = repository.sendBackendTestMessage(backendUrlOverride, toPhoneRaw)
+      val res = repository.sendBackendTestMessage(orgId, backendUrlOverride, toPhoneRaw)
       _isBusy.value = false
       res.onSuccess { result ->
         _lastTestDispatch.value = result
@@ -619,7 +1023,7 @@ class FunscholarViewModel(
 
   fun addDepartment(existing: List<String>, newDept: String, onSuccess: () -> Unit = {}) =
     runMutation("Department added", onSuccess) {
-      repository.addDepartment(existing, newDept)
+      repository.addDepartment(activeOrganizationId.value, existing, newDept)
     }
 
   fun saveRoutingRule(
@@ -638,6 +1042,7 @@ class FunscholarViewModel(
     onSuccess: () -> Unit = {},
   ) = runMutation(if (existingId == null) "Routing rule created" else "Routing rule updated", onSuccess) {
     repository.saveRoutingRule(
+      organizationId = activeOrganizationId.value,
       existingId = existingId,
       name = name,
       department = department,
@@ -655,14 +1060,14 @@ class FunscholarViewModel(
 
   fun deleteRoutingRule(ruleId: String) =
     runMutation("Routing rule deleted") {
-      repository.deleteRoutingRule(ruleId)
+      repository.deleteRoutingRule(activeOrganizationId.value, ruleId)
     }
 
   fun saveAutomationSettings(
     autoAssignMode: Boolean,
     requireManagerVerification: Boolean,
   ) = runMutation("Automation settings saved") {
-    repository.saveAutomationSettings(autoAssignMode, requireManagerVerification)
+    repository.saveAutomationSettings(activeOrganizationId.value, autoAssignMode, requireManagerVerification)
   }
 
   fun processVoiceInput(
@@ -671,10 +1076,11 @@ class FunscholarViewModel(
     languageCode: String,
     onReady: () -> Unit,
   ) {
+    val orgId = activeOrganizationId.value
     viewModelScope.launch {
       _isBusy.value = true
       _voiceProcessingError.value = null
-      val res = repository.processVoiceTask(audioFile, transcriptOverride, languageCode)
+      val res = repository.processVoiceTask(orgId, audioFile, transcriptOverride, languageCode)
       audioFile?.let { runCatching { it.delete() } }
       _isBusy.value = false
       res.onSuccess { draft ->
@@ -692,9 +1098,10 @@ class FunscholarViewModel(
     extraction: VoiceTaskExtraction,
     onUpdated: (RoutingRecommendation) -> Unit = {},
   ) {
+    val orgId = activeOrganizationId.value
     viewModelScope.launch {
       _isBusy.value = true
-      val res = repository.recomputeRouting(extraction)
+      val res = repository.recomputeRouting(orgId, extraction)
       _isBusy.value = false
       res.onSuccess { routing ->
         _voiceDraft.value = _voiceDraft.value?.copy(extraction = extraction, routing = routing)
@@ -724,9 +1131,11 @@ class FunscholarViewModel(
     autoSendWhatsapp: Boolean,
     onSuccess: (String) -> Unit,
   ) {
+    val orgId = activeOrganizationId.value
     viewModelScope.launch {
       _isBusy.value = true
       val res = repository.confirmVoiceTaskDraft(
+        organizationId = orgId,
         draftId = draftId,
         title = title,
         description = description,
@@ -756,9 +1165,10 @@ class FunscholarViewModel(
   }
 
   fun cancelVoiceDraft(draftId: String, onDone: () -> Unit = {}) {
+    val orgId = activeOrganizationId.value
     viewModelScope.launch {
       if (draftId.isNotBlank()) {
-        runCatching { repository.cancelVoiceTaskDraft(draftId) }
+        runCatching { repository.cancelVoiceTaskDraft(orgId, draftId) }
       }
       _voiceDraft.value = null
       _voiceProcessingError.value = null

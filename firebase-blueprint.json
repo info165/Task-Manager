@@ -1,8 +1,87 @@
 {
   "entities": {
+    "Organization": {
+      "title": "Organization",
+      "description": "Multi-tenant organization workspace owning isolated subcollections for employees, departments, teams, tasks, assignments, rules, and WhatsApp integration.",
+      "type": "object",
+      "properties": {
+        "organizationId": { "type": "string" },
+        "name": { "type": "string" },
+        "slug": { "type": "string" },
+        "planTier": { "type": "string", "enum": ["FREE", "PRO", "ENTERPRISE"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "SUSPENDED"] },
+        "ownerUserId": { "type": "string" },
+        "bootstrapped": { "type": "boolean" },
+        "defaultDepartments": { "type": "array" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["organizationId", "name", "slug", "planTier", "status", "ownerUserId", "createdBy", "createdAt", "updatedAt"]
+    },
+    "OrganizationMembership": {
+      "title": "OrganizationMembership",
+      "description": "Authoritative tenant-scoped RBAC membership document keyed as {organizationId}_{userId}.",
+      "type": "object",
+      "properties": {
+        "membershipId": { "type": "string" },
+        "organizationId": { "type": "string" },
+        "organizationName": { "type": "string" },
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "role": { "type": "string", "enum": ["ORGANIZATION_OWNER", "ORGANIZATION_ADMIN", "DEPARTMENT_HEAD", "MANAGER", "EMPLOYEE"] },
+        "departmentId": { "type": "string" },
+        "department": { "type": "string" },
+        "reportingManagerId": { "type": "string" },
+        "reportingManagerName": { "type": "string" },
+        "managerUids": { "type": "array" },
+        "active": { "type": "boolean" },
+        "invitedBy": { "type": "string" },
+        "invitationId": { "type": "string" },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["membershipId", "organizationId", "organizationName", "userId", "email", "role", "department", "active", "createdAt", "updatedAt"]
+    },
+    "Invitation": {
+      "title": "Invitation",
+      "description": "Organization invitation allowing verified-email users to join a tenant organization with a specific role.",
+      "type": "object",
+      "properties": {
+        "invitationId": { "type": "string" },
+        "organizationId": { "type": "string" },
+        "organizationName": { "type": "string" },
+        "email": { "type": "string" },
+        "name": { "type": "string" },
+        "whatsappNumber": { "type": "string" },
+        "role": { "type": "string", "enum": ["ORGANIZATION_OWNER", "ORGANIZATION_ADMIN", "DEPARTMENT_HEAD", "MANAGER", "EMPLOYEE"] },
+        "departmentId": { "type": "string" },
+        "department": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "REVOKED", "EXPIRED"] },
+        "invitedBy": { "type": "string" },
+        "invitedByName": { "type": "string" },
+        "acceptedByUserId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["invitationId", "organizationId", "organizationName", "email", "name", "role", "department", "status", "invitedBy", "invitedByName", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only organization audit log entry.",
+      "type": "object"
+    },
+    "Subscription": {
+      "title": "Subscription",
+      "description": "Tenant plan tier and feature entitlements.",
+      "type": "object"
+    },
     "User": {
       "title": "User",
-      "description": "Authenticated user profile (Admin, Manager, Employee) with extended skills, designation, availability, and E.164 WhatsApp contact.",
+      "description": "Central authenticated user account profile with activeOrganizationId and memberships list.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
@@ -11,11 +90,16 @@
         "email": { "type": "string" },
         "mobileNumber": { "type": "string" },
         "whatsappNumber": { "type": "string" },
+        "accountStatus": { "type": "string", "enum": ["ACTIVE", "INVITED", "SUSPENDED"] },
+        "activeOrganizationId": { "type": "string" },
+        "organizationIds": { "type": "array" },
+        "isPlatformSuperAdmin": { "type": "boolean" },
         "departmentId": { "type": "string" },
         "department": { "type": "string" },
         "designation": { "type": "string" },
         "skills": { "type": "array" },
         "role": { "type": "string", "enum": ["ADMIN", "MANAGER", "EMPLOYEE"] },
+        "tenantRole": { "type": "string", "enum": ["PLATFORM_SUPER_ADMIN", "ORGANIZATION_OWNER", "ORGANIZATION_ADMIN", "DEPARTMENT_HEAD", "MANAGER", "EMPLOYEE"] },
         "reportingManagerId": { "type": "string" },
         "reportingManagerName": { "type": "string" },
         "managerUids": { "type": "array" },
@@ -37,216 +121,78 @@
     },
     "Employee": {
       "title": "Employee",
-      "description": "Directory and routing record for intelligent AI task assignment.",
-      "type": "object",
-      "properties": {
-        "employeeId": { "type": "string" },
-        "userId": { "type": "string" },
-        "fullName": { "type": "string" },
-        "email": { "type": "string" },
-        "mobileNumber": { "type": "string" },
-        "whatsappNumber": { "type": "string" },
-        "departmentId": { "type": "string" },
-        "department": { "type": "string" },
-        "designation": { "type": "string" },
-        "skills": { "type": "array" },
-        "reportingManagerId": { "type": "string" },
-        "reportingManagerName": { "type": "string" },
-        "managerUids": { "type": "array" },
-        "active": { "type": "boolean" },
-        "availabilityStatus": { "type": "string", "enum": ["AVAILABLE", "BUSY", "ON_LEAVE", "OFFLINE"] },
-        "currentOpenTaskCount": { "type": "integer" },
-        "preferredLanguage": { "type": "string", "enum": ["en-IN", "hi-IN", "bn-IN"] },
-        "whatsappNotificationConsent": { "type": "boolean" },
-        "createdBy": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["employeeId", "userId", "fullName", "whatsappNumber", "department", "active", "createdBy", "createdAt", "updatedAt"]
+      "description": "Organization-scoped employee directory and routing record.",
+      "type": "object"
     },
     "Department": {
       "title": "Department",
-      "description": "Company department definition used across tasks and AI routing rules.",
-      "type": "object",
-      "properties": {
-        "departmentId": { "type": "string" },
-        "name": { "type": "string" },
-        "active": { "type": "boolean" },
-        "createdBy": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["departmentId", "name", "active", "createdBy", "createdAt", "updatedAt"]
+      "description": "Organization-scoped department record.",
+      "type": "object"
     },
     "RoutingRule": {
       "title": "RoutingRule",
-      "description": "Admin-configurable rule guiding automatic employee recommendation and assignment.",
-      "type": "object",
-      "properties": {
-        "ruleId": { "type": "string" },
-        "name": { "type": "string" },
-        "department": { "type": "string" },
-        "requiredDesignation": { "type": "string" },
-        "requiredSkills": { "type": "array" },
-        "preferredEmployeeIds": { "type": "array" },
-        "priority": { "type": "integer" },
-        "autoAssignEnabled": { "type": "boolean" },
-        "maxOpenTasksThreshold": { "type": "integer" },
-        "preferSameDepartment": { "type": "boolean" },
-        "preferAvailableOnly": { "type": "boolean" },
-        "active": { "type": "boolean" },
-        "createdBy": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["ruleId", "name", "department", "autoAssignEnabled", "active", "createdBy", "createdAt", "updatedAt"]
+      "description": "Organization-scoped routing rule.",
+      "type": "object"
     },
     "Team": {
       "title": "Team",
-      "description": "Organizational team belonging to a department with leader and member list.",
-      "type": "object",
-      "properties": {
-        "name": { "type": "string" },
-        "department": { "type": "string" },
-        "leaderId": { "type": "string" },
-        "leaderName": { "type": "string" },
-        "memberIds": { "type": "array" },
-        "memberNames": { "type": "array" },
-        "viewerUids": { "type": "array" },
-        "active": { "type": "boolean" },
-        "createdBy": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["name", "department", "leaderId", "leaderName", "memberIds", "memberNames", "viewerUids", "active", "createdBy", "createdAt", "updatedAt"]
+      "description": "Organization-scoped team.",
+      "type": "object"
     },
     "Task": {
       "title": "Task",
-      "description": "Master task record with FS-YYYY-NNNNN code, routing metadata, voice transcript, and deadline.",
-      "type": "object",
-      "properties": {
-        "taskCode": { "type": "string" },
-        "title": { "type": "string" },
-        "description": { "type": "string" },
-        "additionalInstructions": { "type": "string" },
-        "requiredDesignation": { "type": "string" },
-        "requiredSkills": { "type": "array" },
-        "location": { "type": "string" },
-        "completionEvidenceRequired": { "type": "boolean" },
-        "createdViaVoice": { "type": "boolean" },
-        "voiceDraftId": { "type": "string" },
-        "transcript": { "type": "string" },
-        "createdBy": { "type": "string" },
-        "createdByName": { "type": "string" },
-        "assignedEmployeeIds": { "type": "array" },
-        "assignedEmployeeNames": { "type": "array" },
-        "teamId": { "type": "string" },
-        "teamName": { "type": "string" },
-        "department": { "type": "string" },
-        "priority": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
-        "status": { "type": "string", "enum": ["ASSIGNED", "ACCEPTED", "DECLINED", "IN_PROGRESS", "BLOCKED", "COMPLETION_SUBMITTED", "COMPLETED", "APPROVED", "REJECTED", "CANCELLED"] },
-        "deadlineAt": { "type": "string", "format": "date-time" },
-        "completedAt": { "type": "string", "format": "date-time" },
-        "completionRemarks": { "type": "string" },
-        "attachmentLinks": { "type": "array" },
-        "evidenceLinks": { "type": "array" },
-        "managerUids": { "type": "array" },
-        "viewerUids": { "type": "array" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["taskCode", "title", "description", "additionalInstructions", "createdBy", "createdByName", "assignedEmployeeIds", "assignedEmployeeNames", "teamId", "teamName", "department", "priority", "status", "deadlineAt", "completionRemarks", "attachmentLinks", "evidenceLinks", "managerUids", "viewerUids", "createdAt", "updatedAt"]
+      "description": "Organization-scoped master task record.",
+      "type": "object"
     },
     "TaskAssignment": {
       "title": "TaskAssignment",
-      "description": "Per-employee independent task assignment record.",
-      "type": "object",
-      "properties": {
-        "taskId": { "type": "string" },
-        "taskCode": { "type": "string" },
-        "taskTitle": { "type": "string" },
-        "department": { "type": "string" },
-        "priority": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
-        "employeeId": { "type": "string" },
-        "employeeName": { "type": "string" },
-        "employeeWhatsapp": { "type": "string" },
-        "managerId": { "type": "string" },
-        "createdBy": { "type": "string" },
-        "status": { "type": "string", "enum": ["ASSIGNED", "ACCEPTED", "DECLINED", "IN_PROGRESS", "BLOCKED", "COMPLETION_SUBMITTED", "COMPLETED", "APPROVED", "REJECTED", "CANCELLED"] },
-        "employeeRemarks": { "type": "string" },
-        "reviewRemarks": { "type": "string" },
-        "completionTranscript": { "type": "string" },
-        "lastOutgoingMessageId": { "type": "string" },
-        "evidenceLinks": { "type": "array" },
-        "viewerUids": { "type": "array" },
-        "deadlineAt": { "type": "string", "format": "date-time" },
-        "acceptedAt": { "type": "string", "format": "date-time" },
-        "submittedAt": { "type": "string", "format": "date-time" },
-        "completedAt": { "type": "string", "format": "date-time" },
-        "lastReminderAt": { "type": "string", "format": "date-time" },
-        "reminderTypeLastSent": { "type": "string" },
-        "reminderCount": { "type": "integer" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["taskId", "taskCode", "taskTitle", "department", "priority", "employeeId", "employeeName", "employeeWhatsapp", "managerId", "createdBy", "status", "employeeRemarks", "reviewRemarks", "evidenceLinks", "viewerUids", "deadlineAt", "createdAt", "updatedAt"]
+      "description": "Organization-scoped per-employee task assignment record.",
+      "type": "object"
     },
     "TaskEvent": {
       "title": "TaskEvent",
-      "description": "Immutable activity timeline event recording every task or assignment mutation.",
-      "type": "object"
-    },
-    "WhatsappMessage": {
-      "title": "WhatsappMessage",
-      "description": "WhatsApp message dispatch or webhook log entry.",
-      "type": "object"
-    },
-    "InboundWhatsAppEvent": {
-      "title": "InboundWhatsAppEvent",
-      "description": "Server-only private audit & idempotency record of inbound WhatsApp text, button, audio transcript, AI intent, and status transition.",
+      "description": "Organization-scoped immutable task activity event.",
       "type": "object"
     },
     "VoiceTaskDraft": {
       "title": "VoiceTaskDraft",
-      "description": "Voice ASR transcript, Gemini structured extraction JSON, and routing recommendation awaiting admin confirmation.",
+      "description": "Organization-scoped AI voice task draft.",
       "type": "object"
     },
-    "IntegrationSetting": {
-      "title": "IntegrationSetting",
-      "description": "Integration health, routing preferences, auto-assign, and completion verification settings.",
+    "WhatsAppConnection": {
+      "title": "WhatsAppConnection",
+      "description": "Organization-scoped non-secret WhatsApp integration metadata.",
       "type": "object"
     },
-    "SystemSetting": {
-      "title": "SystemSetting",
-      "description": "Legacy compatible system settings including WhatsApp config, departments list, and FS sequence counter.",
+    "OrgSetting": {
+      "title": "OrgSetting",
+      "description": "Organization-scoped integration policy, departments, and FS sequence counter.",
       "type": "object"
     },
-    "WhatsappWebhookEvent": {
-      "title": "WhatsappWebhookEvent",
-      "description": "Server-only webhook idempotency store.",
-      "type": "object"
-    },
-    "ReminderRun": {
-      "title": "ReminderRun",
-      "description": "Server-only reminder scheduler run log.",
+    "WhatsappMessage": {
+      "title": "WhatsappMessage",
+      "description": "Tenant-tagged WhatsApp message log entry.",
       "type": "object"
     }
   },
   "firestore": {
-    "/users/{userId}": { "schema": { "$ref": "#/entities/User" }, "description": "Auth profiles and extended employee attributes." },
-    "/employees/{employeeId}": { "schema": { "$ref": "#/entities/Employee" }, "description": "Company employee directory for AI task routing." },
-    "/departments/{deptId}": { "schema": { "$ref": "#/entities/Department" }, "description": "Department master collection." },
-    "/teams/{teamId}": { "schema": { "$ref": "#/entities/Team" }, "description": "Department teams." },
-    "/routingRules/{ruleId}": { "schema": { "$ref": "#/entities/RoutingRule" }, "description": "Admin routing rules for intelligent employee selection." },
-    "/tasks/{taskId}": { "schema": { "$ref": "#/entities/Task" }, "description": "Master task database keyed by FS-YYYY-NNNNN." },
-    "/taskAssignments/{assignmentId}": { "schema": { "$ref": "#/entities/TaskAssignment" }, "description": "Per-employee task assignment records." },
-    "/taskEvents/{eventId}": { "schema": { "$ref": "#/entities/TaskEvent" }, "description": "Immutable activity timeline logs." },
-    "/whatsappMessages/{messageId}": { "schema": { "$ref": "#/entities/WhatsappMessage" }, "description": "WhatsApp message logs and delivery states." },
-    "/inboundWhatsAppEvents/{eventId}": { "schema": { "$ref": "#/entities/InboundWhatsAppEvent" }, "description": "Private inbound WhatsApp webhook audit & idempotency log." },
-    "/voiceTaskDrafts/{draftId}": { "schema": { "$ref": "#/entities/VoiceTaskDraft" }, "description": "ASR + Gemini voice task drafts before confirmation." },
-    "/integrationSettings/{settingId}": { "schema": { "$ref": "#/entities/IntegrationSetting" }, "description": "Global auto-assign, completion verification, and health dashboard state." },
-    "/systemSettings/{settingId}": { "schema": { "$ref": "#/entities/SystemSetting" }, "description": "WhatsApp config, departments array, and task counter." },
-    "/whatsappWebhookEvents/{eventId}": { "schema": { "$ref": "#/entities/WhatsappWebhookEvent" }, "description": "Backend-only webhook deduplication." },
-    "/reminderRuns/{runId}": { "schema": { "$ref": "#/entities/ReminderRun" }, "description": "Backend-only scheduler logs." }
+    "/users/{userId}": { "schema": { "$ref": "#/entities/User" }, "description": "Central user auth profiles and active tenant pointer." },
+    "/organizations/{organizationId}": { "schema": { "$ref": "#/entities/Organization" }, "description": "Tenant organizations." },
+    "/organizationMemberships/{membershipId}": { "schema": { "$ref": "#/entities/OrganizationMembership" }, "description": "Tenant memberships keyed by {orgId}_{userId}." },
+    "/invitations/{invitationId}": { "schema": { "$ref": "#/entities/Invitation" }, "description": "Pending and accepted tenant invitations." },
+    "/auditLogs/{auditLogId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Append-only organization audit trail." },
+    "/subscriptions/{organizationId}": { "schema": { "$ref": "#/entities/Subscription" }, "description": "Tenant plan entitlements." },
+    "/organizations/{organizationId}/members/{memberId}": { "schema": { "$ref": "#/entities/OrganizationMembership" }, "description": "Org-scoped member roster." },
+    "/organizations/{organizationId}/employees/{employeeId}": { "schema": { "$ref": "#/entities/Employee" }, "description": "Org-scoped employee directory." },
+    "/organizations/{organizationId}/departments/{departmentId}": { "schema": { "$ref": "#/entities/Department" }, "description": "Org-scoped departments." },
+    "/organizations/{organizationId}/teams/{teamId}": { "schema": { "$ref": "#/entities/Team" }, "description": "Org-scoped teams." },
+    "/organizations/{organizationId}/routingRules/{ruleId}": { "schema": { "$ref": "#/entities/RoutingRule" }, "description": "Org-scoped routing rules." },
+    "/organizations/{organizationId}/tasks/{taskId}": { "schema": { "$ref": "#/entities/Task" }, "description": "Org-scoped master tasks." },
+    "/organizations/{organizationId}/taskAssignments/{assignmentId}": { "schema": { "$ref": "#/entities/TaskAssignment" }, "description": "Org-scoped task assignments." },
+    "/organizations/{organizationId}/taskEvents/{eventId}": { "schema": { "$ref": "#/entities/TaskEvent" }, "description": "Org-scoped task event timeline." },
+    "/organizations/{organizationId}/voiceTaskDrafts/{draftId}": { "schema": { "$ref": "#/entities/VoiceTaskDraft" }, "description": "Org-scoped AI voice drafts." },
+    "/organizations/{organizationId}/whatsappConnections/{connectionId}": { "schema": { "$ref": "#/entities/WhatsAppConnection" }, "description": "Org-scoped WhatsApp connection status." },
+    "/organizations/{organizationId}/settings/{settingId}": { "schema": { "$ref": "#/entities/OrgSetting" }, "description": "Org-scoped settings (departments, integration, taskCounter)." },
+    "/whatsappMessages/{messageId}": { "schema": { "$ref": "#/entities/WhatsappMessage" }, "description": "Tenant-scoped WhatsApp delivery and inbound logs." }
   }
 }
