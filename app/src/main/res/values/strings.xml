@@ -1,6 +1,7 @@
 <resources>
     <string name="app_name">Task Manager</string>
     <string name="app_subtitle">Everything your team needs to get work done.</string>
+    <string name="sign_in_primary">Sign In</string>
     <string name="sign_in_google">Continue with Google</string>
     <string name="whatsapp_mock_mode_badge">MOCK MODE — Backend Webhook Pending</string>
     <string name="notification_channel_id">funscholar_tasks_channel</string>

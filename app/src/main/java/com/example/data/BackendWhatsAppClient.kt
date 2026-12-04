@@ -85,6 +85,27 @@ class BackendWhatsAppClient(
       }
     }
 
+  suspend fun checkWhatsappHealth(
+    backendUrl: String,
+    idToken: String,
+  ): Result<IntegrationHealthReport> = withContext(Dispatchers.IO) {
+    runCatching {
+      val base = normalizeBaseUrl(backendUrl)
+      val req = Request.Builder()
+        .url("$base/api/whatsapp/health")
+        .get()
+        .header("Authorization", "Bearer $idToken")
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val rawBody = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
+        }
+        parseFullHealth(JSONObject(rawBody))
+      }
+    }
+  }
+
   suspend fun fetchFullIntegrationHealth(
     backendUrl: String,
     idToken: String,
@@ -297,12 +318,13 @@ class BackendWhatsAppClient(
     runCatching {
       val base = normalizeBaseUrl(backendUrl)
       val payload = JSONObject().apply {
+        put("taskId", taskId)
         if (!assignmentIds.isNullOrEmpty()) {
           put("assignmentIds", JSONArray(assignmentIds))
         }
       }
       val req = Request.Builder()
-        .url("$base/api/tasks/$taskId/notify")
+        .url("$base/api/whatsapp/send-task")
         .post(payload.toString().toRequestBody(jsonMedia))
         .header("Authorization", "Bearer $idToken")
         .build()
@@ -427,21 +449,38 @@ class BackendWhatsAppClient(
       )
     }
 
+    val credentialsObj = json.optJSONObject("credentials")
+      ?: json.optJSONObject("credentialsConfigured")
+    val hasPhoneNumberId = credentialsObj?.optBoolean("hasPhoneNumberId", false) ?: false
+    val connStatus = json.optString(
+      "whatsappConnectionStatus",
+      json.optString("connectionStatus", json.optString("status", "UNKNOWN")),
+    )
+    val backendStatus = json.optString(
+      "backendStatus",
+      if (json.optBoolean("ok", true)) "OK" else "ERROR",
+    )
+    val graphVersion = json.optString("graphApiVersion", "")
+
     return IntegrationHealthReport(
+      backendStatus = backendStatus,
       providerMode = json.optString("providerMode", "MOCK"),
       connected = json.optBoolean("connected", false),
-      status = json.optString("status", "UNKNOWN"),
+      status = json.optString("status", connStatus),
       details = json.optString("details", ""),
       businessPhoneDisplay = json.optString("businessPhoneDisplay", ""),
+      phoneNumberIdConfigured = hasPhoneNumberId,
+      graphApiVersion = graphVersion,
       firebaseStatus = json.optString("firebaseStatus", "CONNECTED"),
-      whatsappConnectionStatus = json.optString(
-        "whatsappConnectionStatus",
-        json.optString("status", "UNKNOWN"),
-      ),
+      whatsappConnectionStatus = connStatus,
       webhookStatus = json.optString("webhookStatus", "NOT_CONFIGURED"),
       webhookVerified = json.optBoolean("webhookVerified", false),
       lastWebhookReceivedAt = json.optNullableString("lastWebhookReceivedAt"),
       lastSuccessfulMessageAt = json.optNullableString("lastSuccessfulMessageAt"),
+      lastTestMessageId = json.optNullableString("lastTestMessageId"),
+      lastTestDeliveryStatus = json.optNullableString("lastTestDeliveryStatus"),
+      lastTestRecipient = json.optNullableString("lastTestRecipient"),
+      lastTestError = json.optNullableString("lastTestError"),
       failedMessageCount = json.optInt("failedMessageCount", 0),
       asrHealth = parseNode(json.optJSONObject("asrHealth")),
       geminiHealth = parseNode(json.optJSONObject("geminiHealth")),

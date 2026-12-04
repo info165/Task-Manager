@@ -123,7 +123,7 @@ class FunscholarRepository(
     val email = (firebaseUser.email ?: "").trim().take(150)
     if (email.isBlank()) {
       return Result.failure(
-        UnauthorizedAccountException("Account not authorised: Signed-in Google account has no email address.")
+        UnauthorizedAccountException("Account not authorised: Signed-in account has no email address.")
       )
     }
     val path = "$COL_USERS/$uid"
@@ -210,6 +210,13 @@ class FunscholarRepository(
       }
 
       if (preProvisioned == null) {
+        if (email.equals(BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true) && !firebaseUser.isEmailVerified) {
+          return Result.failure(
+            UnauthorizedAccountException(
+              "Account not authorised: $email requires email verification in Firebase Authentication (or an existing users/$uid ADMIN document in Firestore)."
+            )
+          )
+        }
         return Result.failure(
           UnauthorizedAccountException(
             "Account not authorised: $email is not registered in Task Manager. Contact your administrator."
@@ -1670,7 +1677,30 @@ class FunscholarRepository(
       require(url.isNotBlank()) { "Enter and save your Cloud Run Backend Service URL first." }
       val token = user.getIdToken(false).await()?.token
         ?: throw IllegalStateException("Unable to fetch Firebase ID token.")
-      backendClient.fetchFullIntegrationHealth(url, token)
+      val waRes = backendClient.checkWhatsappHealth(url, token)
+      val fullRes = backendClient.fetchFullIntegrationHealth(url, token)
+      val waHealth = waRes.getOrNull()
+      val fullHealth = fullRes.getOrNull()
+      when {
+        fullHealth != null && waHealth != null -> Result.success(
+          fullHealth.copy(
+            backendStatus = waHealth.backendStatus.ifBlank { fullHealth.backendStatus },
+            phoneNumberIdConfigured = fullHealth.phoneNumberIdConfigured || waHealth.phoneNumberIdConfigured,
+            graphApiVersion = fullHealth.graphApiVersion.ifBlank { waHealth.graphApiVersion },
+            lastTestMessageId = waHealth.lastTestMessageId ?: fullHealth.lastTestMessageId,
+            lastTestDeliveryStatus = waHealth.lastTestDeliveryStatus ?: fullHealth.lastTestDeliveryStatus,
+            lastTestRecipient = waHealth.lastTestRecipient ?: fullHealth.lastTestRecipient,
+            lastTestError = waHealth.lastTestError ?: fullHealth.lastTestError,
+          )
+        )
+        fullHealth != null -> Result.success(fullHealth)
+        waHealth != null -> Result.success(waHealth)
+        else -> Result.failure(
+          fullRes.exceptionOrNull()
+            ?: waRes.exceptionOrNull()
+            ?: IllegalStateException("Backend health check failed.")
+        )
+      }
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {

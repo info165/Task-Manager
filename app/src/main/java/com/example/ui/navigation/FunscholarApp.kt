@@ -64,6 +64,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
+import com.example.auth.AuthFeatureFlags
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.signOut
 import com.example.data.FunscholarRepository
@@ -119,7 +120,9 @@ fun AppContent() {
   val credentialManager = remember(context) { CredentialManager.create(context) }
 
   var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-  var checkedAutoSignIn by remember { mutableStateOf(Firebase.auth.currentUser != null) }
+  var checkedAutoSignIn by remember {
+    mutableStateOf(!AuthFeatureFlags.ENABLE_GOOGLE_SIGN_IN || Firebase.auth.currentUser != null)
+  }
   var authErrorMessage by remember { mutableStateOf<String?>(null) }
 
   DisposableEffect(Unit) {
@@ -131,7 +134,7 @@ fun AppContent() {
   }
 
   LaunchedEffect(Unit) {
-    if (Firebase.auth.currentUser == null) {
+    if (AuthFeatureFlags.ENABLE_GOOGLE_SIGN_IN && Firebase.auth.currentUser == null) {
       attemptAutoSignIn(
         context = context,
         credentialManager = credentialManager,

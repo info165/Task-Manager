@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -23,42 +24,112 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.TaskAlt
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.auth.AuthFeatureFlags
+import com.example.auth.EmailAuthResult
+import com.example.auth.EmailPasswordAuthenticator
+import com.example.auth.FirebaseEmailPasswordAuthenticator
 import com.example.auth.GoogleSignInButton
+import com.example.auth.PasswordResetResult
+import com.example.ui.theme.StatusSuccess
+import com.example.ui.theme.StatusSuccessContainer
+import kotlinx.coroutines.launch
 
 @Composable
 fun LoginScreen(
   onAuthSuccess: () -> Unit,
   initialError: String? = null,
   onClearExternalError: () -> Unit = {},
+  authenticator: EmailPasswordAuthenticator = remember { FirebaseEmailPasswordAuthenticator() },
   modifier: Modifier = Modifier,
 ) {
+  val scope = rememberCoroutineScope()
+  val focusManager = LocalFocusManager.current
+  val keyboardController = LocalSoftwareKeyboardController.current
+
+  var email by remember { mutableStateOf("") }
+  var password by remember { mutableStateOf("") }
+  var passwordVisible by remember { mutableStateOf(false) }
+  var isSubmitting by remember { mutableStateOf(false) }
   var errorMessage by remember { mutableStateOf(initialError) }
+  var infoMessage by remember { mutableStateOf<String?>(null) }
+
+  var showResetDialog by remember { mutableStateOf(false) }
+  var resetEmail by remember { mutableStateOf("") }
+  var resetBusy by remember { mutableStateOf(false) }
+  var resetError by remember { mutableStateOf<String?>(null) }
 
   LaunchedEffect(initialError) {
     if (initialError != null) {
       errorMessage = initialError
+      infoMessage = null
+    }
+  }
+
+  fun submitSignIn() {
+    if (isSubmitting) return
+    keyboardController?.hide()
+    errorMessage = null
+    infoMessage = null
+    onClearExternalError()
+    isSubmitting = true
+    scope.launch {
+      when (val res = authenticator.signIn(email, password)) {
+        is EmailAuthResult.Success -> {
+          isSubmitting = false
+          onAuthSuccess()
+        }
+        is EmailAuthResult.Failure -> {
+          isSubmitting = false
+          errorMessage = res.message
+        }
+      }
     }
   }
 
@@ -66,7 +137,8 @@ fun LoginScreen(
     modifier = modifier
       .fillMaxSize()
       .background(MaterialTheme.colorScheme.background)
-      .safeDrawingPadding(),
+      .safeDrawingPadding()
+      .imePadding(),
   ) {
     val viewportHeight = maxHeight
 
@@ -100,7 +172,7 @@ fun LoginScreen(
         }
         Spacer(modifier = Modifier.width(10.dp))
         Text(
-          text = "Task Manager",
+          text = stringResource(R.string.app_name),
           style = MaterialTheme.typography.titleLarge,
           fontWeight = FontWeight.SemiBold,
           color = MaterialTheme.colorScheme.onBackground,
@@ -108,7 +180,7 @@ fun LoginScreen(
       }
 
       Spacer(modifier = Modifier.weight(1f, fill = true))
-      Spacer(modifier = Modifier.height(28.dp))
+      Spacer(modifier = Modifier.height(24.dp))
 
       // Balanced central workspace column for phones and tablets
       Column(
@@ -128,13 +200,13 @@ fun LoginScreen(
         Spacer(modifier = Modifier.height(10.dp))
 
         Text(
-          text = "Everything your team needs to get work done.",
+          text = stringResource(R.string.app_subtitle),
           style = MaterialTheme.typography.bodyLarge,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           textAlign = TextAlign.Center,
         )
 
-        Spacer(modifier = Modifier.height(32.dp))
+        Spacer(modifier = Modifier.height(28.dp))
 
         Surface(
           shape = RoundedCornerShape(24.dp),
@@ -152,7 +224,7 @@ fun LoginScreen(
           Column(
             modifier = Modifier
               .fillMaxWidth()
-              .padding(horizontal = 24.dp, vertical = 28.dp),
+              .padding(horizontal = 24.dp, vertical = 26.dp),
           ) {
             Text(
               text = "Sign in",
@@ -161,10 +233,10 @@ fun LoginScreen(
               color = MaterialTheme.colorScheme.onSurface,
             )
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
             Text(
-              text = "Use your company Google account to continue.",
+              text = "Use your company account credentials to continue.",
               style = MaterialTheme.typography.bodyMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -175,9 +247,10 @@ fun LoginScreen(
               exit = fadeOut(),
             ) {
               Column {
-                Spacer(modifier = Modifier.height(18.dp))
-                LoginErrorNotice(
+                Spacer(modifier = Modifier.height(16.dp))
+                LoginStatusNotice(
                   message = errorMessage.orEmpty(),
+                  isError = true,
                   onDismiss = {
                     errorMessage = null
                     onClearExternalError()
@@ -186,25 +259,193 @@ fun LoginScreen(
               }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            AnimatedVisibility(
+              visible = infoMessage != null,
+              enter = fadeIn(),
+              exit = fadeOut(),
+            ) {
+              Column {
+                Spacer(modifier = Modifier.height(16.dp))
+                LoginStatusNotice(
+                  message = infoMessage.orEmpty(),
+                  isError = false,
+                  onDismiss = { infoMessage = null },
+                )
+              }
+            }
 
-            GoogleSignInButton(
-              onAuthStart = {
-                errorMessage = null
-                onClearExternalError()
+            Spacer(modifier = Modifier.height(20.dp))
+
+            OutlinedTextField(
+              value = email,
+              onValueChange = {
+                email = it
+                if (errorMessage != null) {
+                  errorMessage = null
+                  onClearExternalError()
+                }
               },
-              onAuthSuccess = {
-                errorMessage = null
-                onClearExternalError()
-                onAuthSuccess()
+              label = { Text("Company email") },
+              leadingIcon = {
+                Icon(
+                  imageVector = Icons.Outlined.Email,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
               },
-              onAuthError = { msg ->
-                errorMessage = msg
-              },
-              onAuthCancelled = { msg ->
-                errorMessage = msg
-              },
+              singleLine = true,
+              enabled = !isSubmitting,
+              keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Email,
+                imeAction = ImeAction.Next,
+              ),
+              keyboardActions = KeyboardActions(
+                onNext = { focusManager.moveFocus(FocusDirection.Down) },
+              ),
+              shape = RoundedCornerShape(14.dp),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("email_input"),
             )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            OutlinedTextField(
+              value = password,
+              onValueChange = {
+                password = it
+                if (errorMessage != null) {
+                  errorMessage = null
+                  onClearExternalError()
+                }
+              },
+              label = { Text("Password") },
+              leadingIcon = {
+                Icon(
+                  imageVector = Icons.Outlined.Lock,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              },
+              trailingIcon = {
+                IconButton(
+                  onClick = { passwordVisible = !passwordVisible },
+                  enabled = !isSubmitting,
+                ) {
+                  Icon(
+                    imageVector = if (passwordVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                    contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              },
+              visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+              singleLine = true,
+              enabled = !isSubmitting,
+              keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                imeAction = ImeAction.Done,
+              ),
+              keyboardActions = KeyboardActions(
+                onDone = { submitSignIn() },
+              ),
+              shape = RoundedCornerShape(14.dp),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("password_input"),
+            )
+
+            Row(
+              horizontalArrangement = Arrangement.End,
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            ) {
+              TextButton(
+                onClick = {
+                  resetEmail = email.trim()
+                  resetError = null
+                  showResetDialog = true
+                },
+                enabled = !isSubmitting,
+                modifier = Modifier.testTag("forgot_password_button"),
+              ) {
+                Text(
+                  text = "Forgot password?",
+                  style = MaterialTheme.typography.labelLarge,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+              }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Button(
+              onClick = { submitSignIn() },
+              enabled = !isSubmitting,
+              shape = RoundedCornerShape(14.dp),
+              colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                disabledContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
+                disabledContentColor = MaterialTheme.colorScheme.onPrimary,
+              ),
+              elevation = ButtonDefaults.buttonElevation(
+                defaultElevation = 1.dp,
+                pressedElevation = 0.dp,
+                disabledElevation = 0.dp,
+              ),
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .testTag("email_sign_in_button"),
+            ) {
+              if (isSubmitting) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.Center,
+                ) {
+                  CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    strokeWidth = 2.dp,
+                  )
+                  Spacer(modifier = Modifier.width(12.dp))
+                  Text(
+                    text = "Signing in...",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                  )
+                }
+              } else {
+                Text(
+                  text = stringResource(R.string.sign_in_primary),
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.SemiBold,
+                )
+              }
+            }
+
+            // Google Sign-In code preserved and hidden behind AuthFeatureFlags.ENABLE_GOOGLE_SIGN_IN
+            if (AuthFeatureFlags.ENABLE_GOOGLE_SIGN_IN) {
+              Spacer(modifier = Modifier.height(16.dp))
+              HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+              Spacer(modifier = Modifier.height(16.dp))
+              GoogleSignInButton(
+                onAuthStart = {
+                  errorMessage = null
+                  infoMessage = null
+                  onClearExternalError()
+                },
+                onAuthSuccess = {
+                  errorMessage = null
+                  onClearExternalError()
+                  onAuthSuccess()
+                },
+                onAuthError = { msg -> errorMessage = msg },
+                onAuthCancelled = { msg -> errorMessage = msg },
+              )
+            }
 
             Spacer(modifier = Modifier.height(16.dp))
 
@@ -219,7 +460,7 @@ fun LoginScreen(
         }
       }
 
-      Spacer(modifier = Modifier.height(28.dp))
+      Spacer(modifier = Modifier.height(24.dp))
       Spacer(modifier = Modifier.weight(1f, fill = true))
 
       Text(
@@ -231,20 +472,107 @@ fun LoginScreen(
       )
     }
   }
+
+  if (showResetDialog) {
+    AlertDialog(
+      onDismissRequest = { if (!resetBusy) showResetDialog = false },
+      title = {
+        Text(
+          text = "Reset password",
+          style = MaterialTheme.typography.titleLarge,
+        )
+      },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          Text(
+            text = "Enter your authorised company email address to receive a password reset link.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          OutlinedTextField(
+            value = resetEmail,
+            onValueChange = {
+              resetEmail = it
+              resetError = null
+            },
+            label = { Text("Company email") },
+            singleLine = true,
+            enabled = !resetBusy,
+            keyboardOptions = KeyboardOptions(
+              keyboardType = KeyboardType.Email,
+              imeAction = ImeAction.Done,
+            ),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("reset_password_email_input"),
+          )
+          if (resetError != null) {
+            Text(
+              text = resetError!!,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.error,
+            )
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            if (resetBusy) return@Button
+            resetError = null
+            resetBusy = true
+            scope.launch {
+              when (val res = authenticator.sendPasswordReset(resetEmail)) {
+                is PasswordResetResult.Sent -> {
+                  resetBusy = false
+                  showResetDialog = false
+                  errorMessage = null
+                  infoMessage = "Password reset link sent to ${res.email}."
+                }
+                is PasswordResetResult.Failure -> {
+                  resetBusy = false
+                  resetError = res.message
+                }
+              }
+            }
+          },
+          enabled = !resetBusy,
+          modifier = Modifier.testTag("send_reset_email_button"),
+        ) {
+          Text(if (resetBusy) "Sending..." else "Send reset link")
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { showResetDialog = false },
+          enabled = !resetBusy,
+        ) {
+          Text("Cancel")
+        }
+      },
+    )
+  }
 }
 
 @Composable
-private fun LoginErrorNotice(
+private fun LoginStatusNotice(
   message: String,
+  isError: Boolean,
   onDismiss: () -> Unit,
 ) {
+  val containerColor = if (isError) MaterialTheme.colorScheme.errorContainer else StatusSuccessContainer
+  val contentColor = if (isError) MaterialTheme.colorScheme.onErrorContainer else StatusSuccess
+  val borderColor = if (isError) {
+    MaterialTheme.colorScheme.error.copy(alpha = 0.25f)
+  } else {
+    StatusSuccess.copy(alpha = 0.25f)
+  }
+
   Surface(
     shape = RoundedCornerShape(14.dp),
-    color = MaterialTheme.colorScheme.errorContainer,
-    border = BorderStroke(
-      width = 1.dp,
-      color = MaterialTheme.colorScheme.error.copy(alpha = 0.25f),
-    ),
+    color = containerColor,
+    border = BorderStroke(width = 1.dp, color = borderColor),
     modifier = Modifier.fillMaxWidth(),
   ) {
     Row(
@@ -252,9 +580,9 @@ private fun LoginErrorNotice(
       modifier = Modifier.padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
     ) {
       Icon(
-        imageVector = Icons.Outlined.ErrorOutline,
-        contentDescription = "Authentication error",
-        tint = MaterialTheme.colorScheme.error,
+        imageVector = if (isError) Icons.Outlined.ErrorOutline else Icons.Outlined.CheckCircle,
+        contentDescription = if (isError) "Authentication error" else "Authentication notice",
+        tint = if (isError) MaterialTheme.colorScheme.error else StatusSuccess,
         modifier = Modifier
           .padding(top = 1.dp)
           .size(18.dp),
@@ -263,7 +591,7 @@ private fun LoginErrorNotice(
       Text(
         text = message,
         style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onErrorContainer,
+        color = contentColor,
         modifier = Modifier.weight(1f),
       )
       IconButton(
@@ -272,8 +600,8 @@ private fun LoginErrorNotice(
       ) {
         Icon(
           imageVector = Icons.Rounded.Close,
-          contentDescription = "Dismiss error",
-          tint = MaterialTheme.colorScheme.onErrorContainer,
+          contentDescription = "Dismiss message",
+          tint = contentColor,
           modifier = Modifier.size(16.dp),
         )
       }

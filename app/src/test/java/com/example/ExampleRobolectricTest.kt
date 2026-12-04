@@ -55,17 +55,30 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `loginScreen displays branding and Google Sign-In action`() {
+  fun `loginScreen displays branding and Email Password Sign-In fields without Sign Up`() {
+    val fakeAuthenticator = object : com.example.auth.EmailPasswordAuthenticator {
+      override suspend fun signIn(email: String, password: String): com.example.auth.EmailAuthResult =
+        com.example.auth.EmailAuthResult.Failure("Test stub")
+      override suspend fun sendPasswordReset(email: String): com.example.auth.PasswordResetResult =
+        com.example.auth.PasswordResetResult.Sent(email)
+    }
     composeTestRule.setContent {
       FunscholarTheme {
-        LoginScreen(onAuthSuccess = {})
+        LoginScreen(
+          onAuthSuccess = {},
+          authenticator = fakeAuthenticator,
+        )
       }
     }
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithText("Task Manager").assertIsDisplayed()
     composeTestRule.onNodeWithText("Welcome back.").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Continue with Google").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Company email").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Password").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Forgot password?").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("email_sign_in_button").assertIsDisplayed()
     composeTestRule.onNodeWithText("© Funscholar").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Sign Up").assertDoesNotExist()
   }
 
   @Test
@@ -134,7 +147,7 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `whatsappSettingsScreen hides integration URL editor for EMPLOYEE role and renders 8-item Integration Health Dashboard`() {
+  fun `whatsappSettingsScreen hides admin backend config for EMPLOYEE role`() {
     val emp = UserProfile(
       id = "emp_1",
       userId = "emp_1",
@@ -162,15 +175,66 @@ class ExampleRobolectricTest {
     }
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("sign_out_button").performScrollTo().assertIsDisplayed()
-    composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Integration Health Dashboard"))
-    composeTestRule.onNodeWithText("Integration Health Dashboard").assertIsDisplayed()
-    composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("ASR Service (Speech-to-Text V2)"))
-    composeTestRule.onNodeWithText("ASR Service (Speech-to-Text V2)").assertIsDisplayed()
-    composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Gemini AI Service"))
-    composeTestRule.onNodeWithText("Gemini AI Service").assertIsDisplayed()
-    composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Failed Message Count"))
-    composeTestRule.onNodeWithText("Failed Message Count").assertIsDisplayed()
     composeTestRule.onNodeWithTag("backend_url_input").assertDoesNotExist()
+    composeTestRule.onNodeWithText("WhatsApp Cloud API Integration").assertDoesNotExist()
+  }
+
+  @Test
+  fun `whatsappSettingsScreen displays full WhatsApp Cloud API diagnostics for ADMIN role`() {
+    val admin = UserProfile(
+      id = "admin_1",
+      userId = "admin_1",
+      name = "Funscholar Admin",
+      email = "info@funscholar.com",
+      whatsappNumber = "+919876543210",
+      role = UserRole.ADMIN.name,
+    )
+    composeTestRule.setContent {
+      FunscholarTheme {
+        WhatsappSettingsScreen(
+          profile = admin,
+          previewRoleOverride = null,
+          config = WhatsappConfig(
+            mode = "LIVE",
+            backendServiceUrl = "https://funscholar-whatsapp-backend-test.run.app",
+          ),
+          messages = emptyList(),
+          isBusy = false,
+          onSetPreviewRole = {},
+          onSaveOwnProfile = { _, _, _, _, _ -> },
+          onSaveWhatsappConfig = { _, _, _, _ -> },
+          onCheckBackendHealth = {},
+          onSendTestMessage = { _, _ -> },
+          onSignOut = {},
+          integrationHealth = com.example.model.IntegrationHealthReport(
+            backendStatus = "OK",
+            firebaseStatus = "CONNECTED",
+            providerMode = "LIVE",
+            whatsappConnectionStatus = "CONNECTED",
+            phoneNumberIdConfigured = true,
+            graphApiVersion = "v22.0",
+          ),
+          lastTestDispatch = com.example.model.WhatsappTestDispatchResult(
+            ok = true,
+            mode = "LIVE",
+            deliveryStatus = "SENT",
+            messageId = "wamid.HBgMOTE5ODc2NTQzMjEw",
+            recipientPhoneE164 = "+919876543210",
+          ),
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("WhatsApp Cloud API Integration"))
+    composeTestRule.onNodeWithText("WhatsApp Cloud API Integration").assertIsDisplayed()
+    composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("wa_backend_connection"))
+    composeTestRule.onNodeWithText("Backend Connection").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Firebase Connection").assertIsDisplayed()
+    composeTestRule.onNodeWithText("WhatsApp Graph API Status").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Phone Number ID Config").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Test Recipient Number").assertIsDisplayed()
+    composeTestRule.onNodeWithText("WhatsApp Message ID").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Delivery Status").assertIsDisplayed()
   }
 
   @Test

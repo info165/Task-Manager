@@ -118,8 +118,19 @@ fun WhatsappSettingsScreen(
   val deliveredOrSent = messages.count { it.deliveryStatus in setOf("SENT", "DELIVERED", "READ") }
   val failedLogs = messages.filter { it.deliveryStatus.startsWith("FAILED") }
 
+  val backendStatus = integrationHealth?.backendStatus
+    ?: if (config.backendServiceUrl.isBlank()) "NOT_CONFIGURED" else "NOT_CHECKED"
   val firebaseStatus = integrationHealth?.firebaseStatus ?: integrationSettings.firebaseStatus
   val waConnStatus = integrationHealth?.whatsappConnectionStatus ?: config.connectionStatus
+  val graphVersionSuffix = integrationHealth?.graphApiVersion?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+  val waGraphApiStatus = "${integrationHealth?.providerMode ?: config.mode} • $waConnStatus$graphVersionSuffix"
+  val phoneNumberIdConfigStatus = when {
+    integrationHealth == null -> if (config.backendServiceUrl.isBlank()) "NOT_CONFIGURED" else "NOT_CHECKED"
+    integrationHealth.phoneNumberIdConfigured ->
+      if (integrationHealth.businessPhoneDisplay.isNotBlank()) "CONFIGURED (${integrationHealth.businessPhoneDisplay})"
+      else "CONFIGURED"
+    else -> "MISSING"
+  }
   val webhookStatus = integrationHealth?.webhookStatus ?: config.webhookStatus.ifBlank { integrationSettings.webhookStatus }
   val webhookVerified = integrationHealth?.webhookVerified ?: config.webhookVerified
   val asrStatus = integrationHealth?.asrHealth?.status ?: integrationSettings.asrStatus
@@ -130,7 +141,13 @@ fun WhatsappSettingsScreen(
     ?: if (integrationSettings.lastSuccessfulMessageAt != null) DateFormatUtils.formatDateTime(integrationSettings.lastSuccessfulMessageAt) else "None yet"
   val failedCount = integrationHealth?.failedMessageCount ?: failedLogs.size
 
+  val activeTestRecipient = lastTestDispatch?.recipientPhoneE164?.takeIf { it.isNotBlank() }
+    ?: integrationHealth?.lastTestRecipient?.takeIf { it.isNotBlank() }
+    ?: config.lastTestRecipient.takeIf { it.isNotBlank() }
+    ?: testRecipientPhone.takeIf { it.isNotBlank() }
+    ?: "None yet"
   val activeTestMessageId = lastTestDispatch?.messageId?.takeIf { it.isNotBlank() }
+    ?: integrationHealth?.lastTestMessageId?.takeIf { it.isNotBlank() }
     ?: config.lastTestMessageId.takeIf { it.isNotBlank() }
     ?: messages.firstOrNull { it.direction == "OUTBOUND" && it.templateName == "hello_world" }?.externalMessageId.orEmpty()
   val matchedTestLog = remember(messages, activeTestMessageId) {
@@ -139,11 +156,13 @@ fun WhatsappSettingsScreen(
   }
   val activeDeliveryStatus = matchedTestLog?.deliveryStatus?.takeIf { it.isNotBlank() }
     ?: lastTestDispatch?.deliveryStatus?.takeIf { it.isNotBlank() }
+    ?: integrationHealth?.lastTestDeliveryStatus?.takeIf { it.isNotBlank() }
     ?: config.lastTestDeliveryStatus.takeIf { it.isNotBlank() }
     ?: "NOT_SENT"
   val activeTestError = integrationError?.takeIf { it.isNotBlank() }
     ?: matchedTestLog?.errorMessage?.takeIf { it.isNotBlank() }
     ?: lastTestDispatch?.errorMessage?.takeIf { it.isNotBlank() }
+    ?: integrationHealth?.lastTestError?.takeIf { it.isNotBlank() }
     ?: config.lastTestError.takeIf { it.isNotBlank() }
     ?: ""
   val hasRealDeliveredOrSent = activeDeliveryStatus in setOf("SENT", "DELIVERED", "READ") || deliveredOrSent > 0
@@ -337,13 +356,21 @@ fun WhatsappSettingsScreen(
             }
 
             StatusRow("Connection Status", overallConnectionLabel, modifier = Modifier.testTag("wa_connection_status"))
-            StatusRow("Firebase Connection", firebaseStatus)
-            StatusRow("Backend Provider Status", "${integrationHealth?.providerMode ?: config.mode} • $waConnStatus")
+            StatusRow("Backend Connection", backendStatus, modifier = Modifier.testTag("wa_backend_connection"))
+            StatusRow("Firebase Connection", firebaseStatus, modifier = Modifier.testTag("wa_firebase_connection"))
+            StatusRow("WhatsApp Graph API Status", waGraphApiStatus, modifier = Modifier.testTag("wa_graph_api_status"))
+            StatusRow(
+              "Phone Number ID Config",
+              phoneNumberIdConfigStatus,
+              highlightDanger = phoneNumberIdConfigStatus == "MISSING",
+              modifier = Modifier.testTag("wa_phone_number_id_status"),
+            )
             StatusRow("Meta Webhook Status", webhookStatus)
             StatusRow("Last Webhook Received", lastWebhookText, modifier = Modifier.testTag("wa_last_webhook_received"))
-            StatusRow("Last Message ID", activeTestMessageId.ifBlank { "None yet" }, modifier = Modifier.testTag("wa_test_message_id"))
+            StatusRow("Test Recipient Number", activeTestRecipient, modifier = Modifier.testTag("wa_test_recipient"))
+            StatusRow("WhatsApp Message ID", activeTestMessageId.ifBlank { "None yet" }, modifier = Modifier.testTag("wa_test_message_id"))
             StatusRow(
-              "Test Delivery Status",
+              "Delivery Status",
               activeDeliveryStatus,
               highlightDanger = activeDeliveryStatus.startsWith("FAILED"),
               modifier = Modifier.testTag("wa_test_delivery_status"),
@@ -364,7 +391,7 @@ fun WhatsappSettingsScreen(
                 modifier = Modifier.fillMaxWidth().testTag("wa_integration_error"),
               ) {
                 Text(
-                  text = "Error: $activeTestError",
+                  text = "API Error Details: $activeTestError",
                   color = StatusDanger,
                   style = MaterialTheme.typography.bodySmall,
                   modifier = Modifier.padding(12.dp),
@@ -576,7 +603,7 @@ private fun StatusRow(
     Spacer(Modifier.width(12.dp))
     val valueColor = when {
       highlightDanger -> StatusDanger
-      value == "CONNECTED" || value.contains("ACTIVE", true) || value in setOf("SENT", "DELIVERED", "READ") -> StatusSuccess
+      value == "OK" || value == "CONNECTED" || value.startsWith("CONFIGURED") || value.contains("ACTIVE", true) || value in setOf("SENT", "DELIVERED", "READ") -> StatusSuccess
       else -> MaterialTheme.colorScheme.onSurface
     }
     Text(value, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = valueColor)
