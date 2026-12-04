@@ -136,8 +136,17 @@ service cloud.firestore {
               u.activeOrganizationId == 'org_funscholar');
     }
 
+    // Read access to Funscholar root data. A self-registered account carries
+    // activeOrganizationId == '' and must NOT count as Funscholar staff.
+    // A missing field means a profile created before organizations existed.
+    function isLegacyFunscholarMemberData(u) {
+      return u.active == true &&
+             (!('activeOrganizationId' in u) ||
+              u.activeOrganizationId == 'org_funscholar');
+    }
+
     function isLegacyFunscholarUser() {
-      return hasUserDoc() && isLegacyFunscholarData(get(userDocPath()).data);
+      return hasUserDoc() && isLegacyFunscholarMemberData(get(userDocPath()).data);
     }
 
     function isLegacyAdmin() {
@@ -806,7 +815,7 @@ service cloud.firestore {
            incoming().createdBy == request.auth.uid &&
            incoming().active == true &&
            (!('organizationIds' in incoming()) || incoming().organizationIds.size() == 0) &&
-           (!('activeOrganizationId' in incoming()) || incoming().activeOrganizationId == '') &&
+           'activeOrganizationId' in incoming() && incoming().activeOrganizationId == '' &&
            ((isBootstrappedAdmin() && incoming().role == 'ADMIN') ||
             (incoming().role == 'EMPLOYEE' && (!('tenantRole' in incoming()) || incoming().tenantRole == 'EMPLOYEE'))))
         );
@@ -826,6 +835,8 @@ service cloud.firestore {
            incoming().reportingManagerId == existing().reportingManagerId &&
            incoming().managerUids == existing().managerUids &&
            incoming().teamIds == existing().teamIds &&
+           // The field cannot be removed once set (that would restore legacy access)
+           (!('activeOrganizationId' in existing()) || 'activeOrganizationId' in incoming()) &&
            (!('activeOrganizationId' in incoming()) ||
             incoming().activeOrganizationId == '' ||
             ('activeOrganizationId' in existing() && incoming().activeOrganizationId == existing().activeOrganizationId) ||
@@ -1390,7 +1401,8 @@ service cloud.firestore {
       );
 
       allow create: if isSignedIn() && isValidId(eventId) && isValidTaskEvent(incoming(), '') &&
-        incoming().actorId == request.auth.uid;
+        incoming().actorId == request.auth.uid &&
+        (isBootstrappedAdmin() || isLegacyFunscholarUser());
 
       allow update, delete: if false;
     }
