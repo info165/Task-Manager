@@ -31,3 +31,15 @@ FIRESTORE_EMULATOR_HOST=127.0.0.1:8085 npm test
 - [Environment Variables & Secret Manager](./docs/ENVIRONMENT.md)
 - [Cloud Run & Cloud Scheduler Deployment Guide](./docs/DEPLOYMENT.md)
 - [Meta WhatsApp Setup & Message Templates](./docs/WHATSAPP_SETUP.md)
+
+
+## Webhook smoke test (no real WhatsApp traffic)
+
+Verifies handshake, signature rejection, signed inbound message handling and wamid de-duplication against local or deployed backends:
+
+```bash
+BACKEND_URL=https://<cloud-run-url> META_APP_SECRET=... META_WEBHOOK_VERIFY_TOKEN=... \
+FROM_PHONE=919876543210 TASK_CODE=TSK-1234 COMMAND=DONE node scripts/webhook-smoke.mjs
+```
+
+The final line reports whether the backend is in `CAPTURE_ONLY` (replies are logged but do not change task status) or `AUTO_UPDATE_TASKS`. Set `WHATSAPP_WEBHOOK_AUTO_UPDATE_TASKS=true` on Cloud Run for replies to update tasks.
