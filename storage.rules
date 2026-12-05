@@ -1,0 +1,11 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{folder}/{uid}/{fileName} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow create: if request.auth != null && request.auth.uid == uid
+        && folder in ['task_attachments', 'task_evidence']
+        && request.resource.size < 10 * 1024 * 1024;
+    }
+  }
+}
