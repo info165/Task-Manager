@@ -1307,8 +1307,10 @@ service cloud.firestore {
            incoming().active == true &&
            isOrgOwnerInBatch(incoming().organizationId)) ||
           // Invite acceptance atomically with invitation update
+          // (unit scope fields are set only by an org admin, never by the invitee)
           (incoming().userId == request.auth.uid &&
            incoming().active == true &&
+           !incoming().keys().hasAny(['authorizedUnitIds', 'primaryUnitId', 'primaryUnitName', 'unitPath', 'departmentIds']) &&
            hasVerifiedEmail() &&
            'invitationId' in incoming() &&
            isValidId(incoming().invitationId) &&
