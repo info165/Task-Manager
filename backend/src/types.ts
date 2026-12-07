@@ -6,9 +6,37 @@ export type TenantRole =
   | "PLATFORM_SUPER_ADMIN"
   | "ORGANIZATION_OWNER"
   | "ORGANIZATION_ADMIN"
+  | "ZONE_ADMIN"
+  | "DIVISION_ADMIN"
   | "DEPARTMENT_HEAD"
+  | "UNIT_IN_CHARGE"
   | "MANAGER"
   | "EMPLOYEE";
+
+export type OrgType =
+  | "CORPORATE"
+  | "RAILWAY_GOVERNMENT"
+  | "MANUFACTURING"
+  | "EDUCATION"
+  | "SERVICES"
+  | "CUSTOM";
+
+export type OrgUnitType =
+  | "HEADQUARTERS"
+  | "ZONE"
+  | "REGION"
+  | "DIVISION"
+  | "BRANCH"
+  | "DEPARTMENT"
+  | "STATION"
+  | "PLANT"
+  | "CAMPUS"
+  | "WORKSHOP"
+  | "DEPOT"
+  | "OPERATIONAL_UNIT"
+  | "TEAM"
+  | "SECTION"
+  | "CUSTOM";
 
 export const DEFAULT_ORGANIZATION_ID = "org_funscholar";
 export const DEFAULT_ORGANIZATION_NAME = "Funscholar Innovations Pvt Ltd";
@@ -28,8 +56,17 @@ export function normalizeTenantRole(
     case "ORGANIZATION_ADMIN":
     case "ADMIN":
       return "ORGANIZATION_ADMIN";
+    case "ZONE_ADMIN":
+    case "HQ_ADMIN":
+      return "ZONE_ADMIN";
+    case "DIVISION_ADMIN":
+    case "DRM":
+      return "DIVISION_ADMIN";
     case "DEPARTMENT_HEAD":
       return "DEPARTMENT_HEAD";
+    case "UNIT_IN_CHARGE":
+    case "STATION_IN_CHARGE":
+      return "UNIT_IN_CHARGE";
     case "MANAGER":
       return "MANAGER";
     default:
@@ -43,7 +80,10 @@ export function tenantRoleToLegacyRole(role: TenantRole): UserRole {
     case "ORGANIZATION_OWNER":
     case "ORGANIZATION_ADMIN":
       return "ADMIN";
+    case "ZONE_ADMIN":
+    case "DIVISION_ADMIN":
     case "DEPARTMENT_HEAD":
+    case "UNIT_IN_CHARGE":
     case "MANAGER":
       return "MANAGER";
     default:
@@ -63,7 +103,10 @@ export function isOrgAdminRole(role: TenantRole | UserRole): boolean {
 export function isOrgManagerOrAboveRole(role: TenantRole | UserRole): boolean {
   return (
     isOrgAdminRole(role) ||
+    role === "ZONE_ADMIN" ||
+    role === "DIVISION_ADMIN" ||
     role === "DEPARTMENT_HEAD" ||
+    role === "UNIT_IN_CHARGE" ||
     role === "MANAGER"
   );
 }
@@ -88,6 +131,41 @@ export type PlanTier = "FREE" | "PRO" | "ENTERPRISE";
 export type OrganizationStatus = "ACTIVE" | "SUSPENDED";
 export type InvitationStatus = "PENDING" | "ACCEPTED" | "REVOKED" | "EXPIRED";
 
+export interface HierarchyLevelConfig {
+  levelId: string;
+  unitType: OrgUnitType;
+  label: string;
+  order: number;
+  active: boolean;
+}
+
+export interface OnboardingProgress {
+  currentStep: number;
+  completedSteps: number[];
+  skippedSteps: number[];
+  isCompleted: boolean;
+  updatedAtIso?: string;
+}
+
+export interface OrgUnitDoc {
+  unitId: string;
+  organizationId: string;
+  parentUnitId: string;
+  parentUnitName?: string;
+  unitType: OrgUnitType;
+  unitName: string;
+  unitCode?: string;
+  unitPath: string;
+  unitHierarchyIds?: string[];
+  hierarchyDepth: number;
+  hierarchyOrder: number;
+  headUserId?: string;
+  active: boolean;
+  createdBy: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
 export interface OrganizationDoc {
   organizationId: string;
   name: string;
@@ -97,6 +175,15 @@ export interface OrganizationDoc {
   ownerUserId: string;
   bootstrapped?: boolean;
   defaultDepartments?: string[];
+  orgType?: OrgType;
+  logoUrl?: string;
+  hierarchyTemplate?: string;
+  hierarchyLevels?: HierarchyLevelConfig[];
+  onboardingProgress?: OnboardingProgress;
+  maxEmployees?: number;
+  whatsappEnabled?: boolean;
+  voiceAiEnabled?: boolean;
+  billingEmail?: string;
   createdBy: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
@@ -112,6 +199,11 @@ export interface OrganizationMembershipDoc {
   role: TenantRole;
   departmentId?: string;
   department: string;
+  departmentIds?: string[];
+  primaryUnitId?: string;
+  primaryUnitName?: string;
+  unitPath?: string;
+  authorizedUnitIds?: string[];
   reportingManagerId?: string;
   reportingManagerName?: string;
   managerUids?: string[];
@@ -126,7 +218,10 @@ export interface DepartmentDoc {
   departmentId: string;
   organizationId: string;
   name: string;
+  departmentCode?: string;
   description?: string;
+  unitId?: string;
+  unitName?: string;
   headUserId?: string;
   active: boolean;
   createdBy: string;
@@ -144,6 +239,8 @@ export interface InvitationDoc {
   role: TenantRole;
   departmentId?: string;
   department: string;
+  primaryUnitId?: string;
+  primaryUnitName?: string;
   status: InvitationStatus;
   invitedBy: string;
   invitedByName: string;
@@ -246,9 +343,17 @@ export interface EmployeeDoc {
   whatsappNumber: string;
   departmentId?: string;
   department: string;
+  departmentIds?: string[];
+  primaryUnitId?: string;
+  primaryUnitName?: string;
+  unitPath?: string;
+  unitIds?: string[];
+  unitHierarchyIds?: string[];
+  operationalLocation?: string;
   designation?: string;
   skills?: string[];
   role?: string;
+  tenantRole?: TenantRole;
   reportingManagerId?: string;
   reportingManagerName?: string;
   managerUids?: string[];
@@ -313,6 +418,14 @@ export interface TaskDoc {
   requiredDesignation?: string;
   requiredSkills?: string[];
   location?: string;
+  unitId?: string;
+  unitName?: string;
+  unitPath?: string;
+  unitHierarchyIds?: string[];
+  departmentId?: string;
+  scheduledStartAt?: Timestamp | null;
+  estimatedDurationMinutes?: number;
+  reportingManagerId?: string;
   completionEvidenceRequired?: boolean;
   createdViaVoice?: boolean;
   voiceDraftId?: string;
@@ -344,6 +457,11 @@ export interface TaskAssignmentDoc {
   taskTitle: string;
   department: string;
   priority: TaskPriority;
+  unitId?: string;
+  unitName?: string;
+  unitHierarchyIds?: string[];
+  scheduledStartAt?: Timestamp | null;
+  estimatedDurationMinutes?: number;
   employeeId: string;
   employeeName: string;
   employeeWhatsapp: string;

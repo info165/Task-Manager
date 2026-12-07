@@ -186,6 +186,7 @@ export function createFirebaseAuthMiddleware(
           email: profile.email || email,
           role: effectiveLegacyRole,
           tenantRole,
+          department: membership?.department || profile.department || "Operations",
         },
       };
       next();

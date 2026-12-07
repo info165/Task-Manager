@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -23,6 +24,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DomainAdd
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -43,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -52,8 +56,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.model.AvailabilityStatus
+import com.example.model.BulkEmployeeImportResult
+import com.example.model.BulkEmployeeImportRow
+import com.example.model.OrgUnit
 import com.example.model.PhoneFormatUtils
 import com.example.model.SpeechLanguageOption
+import com.example.model.TenantRole
 import com.example.model.UserProfile
 import com.example.model.UserRole
 import com.example.ui.components.EmptyStateCard
@@ -95,23 +103,69 @@ fun EmployeesScreen(
   ) -> Unit,
   onToggleActive: (String, Boolean) -> Unit,
   onAddDepartment: (String, () -> Unit) -> Unit,
+  orgUnits: List<OrgUnit> = emptyList(),
+  activeTenantRole: TenantRole = TenantRole.ORGANIZATION_ADMIN,
+  onSaveEmployeeEnterprise: (
+    (
+      existingId: String?,
+      name: String,
+      email: String,
+      mobile: String,
+      whatsapp: String,
+      department: String,
+      role: UserRole,
+      managerId: String,
+      managerName: String,
+      active: Boolean,
+      teamIds: List<String>,
+      employeeCode: String,
+      designation: String,
+      skills: List<String>,
+      availability: AvailabilityStatus,
+      preferredLanguage: SpeechLanguageOption,
+      whatsappConsent: Boolean,
+      tenantRoleOverride: TenantRole?,
+      primaryUnit: OrgUnit?,
+      additionalDepartmentIds: List<String>,
+      operationalLocation: String,
+      onDone: () -> Unit,
+    ) -> Unit
+  )? = null,
+  onTransferEmployeeUnit: (UserProfile, OrgUnit, String, UserProfile?, () -> Unit) -> Unit = { _, _, _, _, done -> done() },
+  onBulkImport: (List<BulkEmployeeImportRow>, Boolean) -> Unit = { _, _ -> },
+  bulkImportResult: BulkEmployeeImportResult? = null,
+  onClearBulkImportResult: () -> Unit = {},
+  onAddDepartmentEnterprise: ((String, String, String, String, () -> Unit) -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   var searchQuery by remember { mutableStateOf("") }
+  var selectedDeptFilter by remember { mutableStateOf<String?>(null) }
+  var selectedUnitFilter by remember { mutableStateOf<String?>(null) }
   var editingUser by remember { mutableStateOf<UserProfile?>(null) }
+  var transferUser by remember { mutableStateOf<UserProfile?>(null) }
   var showEditor by remember { mutableStateOf(false) }
   var showDeptDialog by remember { mutableStateOf(false) }
+  var showBulkImportDialog by remember { mutableStateOf(false) }
 
-  val filteredUsers = remember(users, searchQuery) {
+  val filteredUsers = remember(users, searchQuery, selectedDeptFilter, selectedUnitFilter) {
     val q = searchQuery.trim().lowercase()
-    if (q.isEmpty()) users
-    else users.filter {
-      it.name.lowercase().contains(q) ||
-        it.email.lowercase().contains(q) ||
-        it.department.lowercase().contains(q) ||
-        it.designation.lowercase().contains(q) ||
-        it.skills.any { s -> s.lowercase().contains(q) } ||
-        it.whatsappNumber.lowercase().contains(q)
+    users.filter { emp ->
+      val matchesDept = selectedDeptFilter == null ||
+        emp.department.equals(selectedDeptFilter, ignoreCase = true) ||
+        selectedDeptFilter!! in emp.departmentIds
+      val matchesUnit = selectedUnitFilter == null ||
+        emp.primaryUnitId == selectedUnitFilter ||
+        selectedUnitFilter!! in emp.unitHierarchyIds
+      val matchesQ = q.isEmpty() ||
+        emp.name.lowercase().contains(q) ||
+        emp.employeeCode.lowercase().contains(q) ||
+        emp.email.lowercase().contains(q) ||
+        emp.department.lowercase().contains(q) ||
+        emp.primaryUnitName.lowercase().contains(q) ||
+        emp.designation.lowercase().contains(q) ||
+        emp.skills.any { s -> s.lowercase().contains(q) } ||
+        emp.whatsappNumber.lowercase().contains(q)
+      matchesDept && matchesUnit && matchesQ
     }
   }
 
@@ -140,10 +194,7 @@ fun EmployeesScreen(
     ) {
       Column(
         verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier
-          .widthIn(max = 760.dp)
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 12.dp),
+        modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
       ) {
         Row(
           horizontalArrangement = Arrangement.SpaceBetween,
@@ -152,22 +203,52 @@ fun EmployeesScreen(
         ) {
           Text("Employees (${filteredUsers.size})", style = MaterialTheme.typography.headlineSmall)
           if (effectiveRole == UserRole.ADMIN) {
-            OutlinedButton(
-              onClick = { showDeptDialog = true },
-              modifier = Modifier.height(44.dp),
-            ) {
-              Icon(Icons.Default.DomainAdd, contentDescription = null)
-              Spacer(Modifier.width(6.dp))
-              Text("New Dept")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              OutlinedButton(
+                onClick = {
+                  onClearBulkImportResult()
+                  showBulkImportDialog = true
+                },
+                modifier = Modifier.height(44.dp).testTag("employees_bulk_import_btn"),
+              ) {
+                Icon(Icons.Default.UploadFile, contentDescription = null)
+                Spacer(Modifier.width(4.dp))
+                Text("Import Excel")
+              }
+              OutlinedButton(
+                onClick = { showDeptDialog = true },
+                modifier = Modifier.height(44.dp),
+              ) {
+                Icon(Icons.Default.DomainAdd, contentDescription = null)
+                Spacer(Modifier.width(4.dp))
+                Text("New Dept")
+              }
             }
           }
         }
         SearchFieldBar(
           query = searchQuery,
           onQueryChange = { searchQuery = it },
-          placeholder = "Search employees, designation, skills, WhatsApp...",
+          placeholder = "Search name, code, unit, designation, skills, WhatsApp...",
           testTag = "employees_search_field",
         )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          items(departments) { dept ->
+            FilterChip(
+              selected = selectedDeptFilter == dept,
+              onClick = { selectedDeptFilter = if (selectedDeptFilter == dept) null else dept },
+              label = { Text(dept) },
+            )
+          }
+          items(orgUnits, key = { "u_${it.unitId.ifBlank { it.id }}" }) { u ->
+            val uid = u.unitId.ifBlank { u.id }
+            FilterChip(
+              selected = selectedUnitFilter == uid,
+              onClick = { selectedUnitFilter = if (selectedUnitFilter == uid) null else uid },
+              label = { Text(u.unitName) },
+            )
+          }
+        }
       }
 
       LazyColumn(
@@ -181,7 +262,7 @@ fun EmployeesScreen(
             Box(modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
               EmptyStateCard(
                 title = "No employees found",
-                subtitle = "Add employees with their +91 WhatsApp numbers, designation, skills, and reporting manager.",
+                subtitle = "Add individual staff or use Bulk Import (CSV / XLSX) to onboard entire units quickly.",
               )
             }
           }
@@ -216,7 +297,7 @@ fun EmployeesScreen(
                     )
                   }
                   Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    RoleBadge(role = emp.roleEnum)
+                    RoleBadge(role = emp.roleEnum, tenantRole = emp.tenantRoleEnum)
                     Surface(
                       color = if (emp.active) StatusSuccessContainer else StatusDangerContainer,
                       shape = MaterialTheme.shapes.extraSmall,
@@ -232,8 +313,13 @@ fun EmployeesScreen(
                   }
                 }
 
+                val extraDepts = emp.departmentIds.filter { !it.equals(emp.department, ignoreCase = true) }
                 Text(
-                  text = "Department: ${emp.department} • Manager: ${emp.reportingManagerName.ifBlank { "Unassigned" }}",
+                  text = listOfNotNull(
+                    "Dept: ${emp.department}" + if (extraDepts.isNotEmpty()) " (+${extraDepts.joinToString(", ")})" else "",
+                    emp.primaryUnitName.takeIf { it.isNotBlank() }?.let { "Unit: $it" },
+                    "Manager: ${emp.reportingManagerName.ifBlank { "Unassigned" }}",
+                  ).joinToString(" • "),
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -280,18 +366,28 @@ fun EmployeesScreen(
                       Spacer(Modifier.width(8.dp))
                       Switch(
                         checked = emp.active,
-                        onCheckedChange = { checked ->
-                          onToggleActive(emp.userId.ifBlank { emp.id }, checked)
-                        },
+                        onCheckedChange = { checked -> onToggleActive(emp.userId.ifBlank { emp.id }, checked) },
                       )
                     }
-                    IconButton(
-                      onClick = {
-                        editingUser = emp
-                        showEditor = true
-                      },
-                    ) {
-                      Icon(Icons.Default.Edit, contentDescription = "Edit Employee")
+                    Row {
+                      if (orgUnits.isNotEmpty()) {
+                        OutlinedButton(
+                          onClick = { transferUser = emp },
+                          modifier = Modifier.height(40.dp).testTag("transfer_unit_btn_${emp.id}"),
+                        ) {
+                          Icon(Icons.Default.SwapHoriz, contentDescription = "Transfer Unit")
+                          Spacer(Modifier.width(4.dp))
+                          Text("Transfer")
+                        }
+                      }
+                      IconButton(
+                        onClick = {
+                          editingUser = emp
+                          showEditor = true
+                        },
+                      ) {
+                        Icon(Icons.Default.Edit, contentDescription = "Edit Employee")
+                      }
                     }
                   }
                 }
@@ -308,60 +404,114 @@ fun EmployeesScreen(
       initial = editingUser,
       allUsers = users,
       departments = departments,
+      orgUnits = orgUnits,
+      activeTenantRole = activeTenantRole,
       isBusy = isBusy,
       onDismiss = { showEditor = false },
-      onSave = { name, email, mobile, wa, dept, role, mgrId, mgrName, active, code, desig, skills, avail, lang, consent ->
-        onSaveEmployee(
-          editingUser?.id,
-          name,
-          email,
-          mobile,
-          wa,
-          dept,
-          role,
-          mgrId,
-          mgrName,
-          active,
-          editingUser?.teamIds ?: emptyList(),
-          code,
-          desig,
-          skills,
-          avail,
-          lang,
-          consent,
-        ) {
-          showEditor = false
+      onSave = { name, email, mobile, wa, dept, role, mgrId, mgrName, active, code, desig, skills, avail, lang, consent, tenantRoleOverride, unit, extraDepts, opLoc ->
+        if (onSaveEmployeeEnterprise != null) {
+          onSaveEmployeeEnterprise(
+            editingUser?.id, name, email, mobile, wa, dept, role, mgrId, mgrName, active,
+            editingUser?.teamIds ?: emptyList(), code, desig, skills, avail, lang, consent,
+            tenantRoleOverride, unit, extraDepts, opLoc,
+          ) { showEditor = false }
+        } else {
+          onSaveEmployee(
+            editingUser?.id, name, email, mobile, wa, dept, role, mgrId, mgrName, active,
+            editingUser?.teamIds ?: emptyList(), code, desig, skills, avail, lang, consent,
+          ) { showEditor = false }
         }
       },
     )
   }
 
+  if (transferUser != null) {
+    val emp = transferUser!!
+    val mgrs = users.filter { it.active && it.id != emp.id && it.tenantRoleEnum.isManagerOrAbove }
+    UnitTransferDialog(
+      employee = emp,
+      orgUnits = orgUnits,
+      departments = departments,
+      managerCandidates = mgrs,
+      isBusy = isBusy,
+      onDismiss = { transferUser = null },
+      onConfirmTransfer = { unit, dept, mgr ->
+        onTransferEmployeeUnit(emp, unit, dept, mgr) { transferUser = null }
+      },
+    )
+  }
+
+  if (showBulkImportDialog) {
+    BulkEmployeeImportDialog(
+      isBusy = isBusy,
+      importResult = bulkImportResult,
+      onRunImport = onBulkImport,
+      onClearResult = onClearBulkImportResult,
+      onDismiss = { showBulkImportDialog = false },
+    )
+  }
+
   if (showDeptDialog) {
     var deptName by remember { mutableStateOf("") }
+    var deptCode by remember { mutableStateOf("") }
+    var deptUnit by remember { mutableStateOf<OrgUnit?>(null) }
+    var unitMenu by remember { mutableStateOf(false) }
     AlertDialog(
       onDismissRequest = { showDeptDialog = false },
       title = { Text("Add Department") },
       text = {
-        OutlinedTextField(
-          value = deptName,
-          onValueChange = { deptName = it },
-          label = { Text("Department Name") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(
+            value = deptName,
+            onValueChange = { deptName = it },
+            label = { Text("Department Name *") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          OutlinedTextField(
+            value = deptCode,
+            onValueChange = { deptCode = it },
+            label = { Text("Department Code (optional)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          if (orgUnits.isNotEmpty()) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+              OutlinedTextField(
+                value = deptUnit?.unitName ?: "Organisation-wide",
+                onValueChange = {},
+                readOnly = true,
+                label = { Text("Link to Unit (optional)") },
+                trailingIcon = { TextButton(onClick = { unitMenu = true }) { Text("Pick") } },
+                modifier = Modifier.fillMaxWidth(),
+              )
+              DropdownMenu(expanded = unitMenu, onDismissRequest = { unitMenu = false }) {
+                DropdownMenuItem(text = { Text("Organisation-wide") }, onClick = { deptUnit = null; unitMenu = false })
+                orgUnits.forEach { u ->
+                  DropdownMenuItem(text = { Text(u.unitName) }, onClick = { deptUnit = u; unitMenu = false })
+                }
+              }
+            }
+          }
+        }
       },
       confirmButton = {
         Button(
           onClick = {
             if (deptName.isNotBlank()) {
-              onAddDepartment(deptName) { showDeptDialog = false }
+              if (onAddDepartmentEnterprise != null) {
+                val uid = deptUnit?.let { it.unitId.ifBlank { it.id } }.orEmpty()
+                onAddDepartmentEnterprise(deptName.trim(), deptCode.trim(), uid, deptUnit?.unitName.orEmpty()) {
+                  showDeptDialog = false
+                }
+              } else {
+                onAddDepartment(deptName.trim()) { showDeptDialog = false }
+              }
             }
           },
         ) { Text("Add") }
       },
-      dismissButton = {
-        TextButton(onClick = { showDeptDialog = false }) { Text("Cancel") }
-      },
+      dismissButton = { TextButton(onClick = { showDeptDialog = false }) { Text("Cancel") } },
     )
   }
 }
@@ -372,24 +522,17 @@ private fun EmployeeEditorDialog(
   initial: UserProfile?,
   allUsers: List<UserProfile>,
   departments: List<String>,
+  orgUnits: List<OrgUnit>,
+  activeTenantRole: TenantRole,
   isBusy: Boolean,
   onDismiss: () -> Unit,
   onSave: (
-    name: String,
-    email: String,
-    mobile: String,
-    whatsapp: String,
-    dept: String,
-    role: UserRole,
-    mgrId: String,
-    mgrName: String,
-    active: Boolean,
-    employeeCode: String,
-    designation: String,
-    skills: List<String>,
-    availability: AvailabilityStatus,
-    preferredLanguage: SpeechLanguageOption,
-    whatsappConsent: Boolean,
+    name: String, email: String, mobile: String, whatsapp: String, dept: String,
+    role: UserRole, mgrId: String, mgrName: String, active: Boolean,
+    employeeCode: String, designation: String, skills: List<String>,
+    availability: AvailabilityStatus, preferredLanguage: SpeechLanguageOption,
+    whatsappConsent: Boolean, tenantRoleOverride: TenantRole?, primaryUnit: OrgUnit?,
+    additionalDeptIds: List<String>, operationalLocation: String,
   ) -> Unit,
 ) {
   var employeeCode by remember { mutableStateOf(initial?.employeeCode ?: "") }
@@ -398,9 +541,18 @@ private fun EmployeeEditorDialog(
   var mobile by remember { mutableStateOf(initial?.mobileNumber ?: "") }
   var whatsapp by remember { mutableStateOf(initial?.whatsappNumber ?: "+91") }
   var dept by remember { mutableStateOf(initial?.department?.ifBlank { null } ?: (departments.firstOrNull() ?: "Operations")) }
+  val extraDepts = remember {
+    mutableStateListOf<String>().apply {
+      initial?.departmentIds?.filter { !it.equals(initial.department, true) }?.forEach { add(it) }
+    }
+  }
+  var selectedUnit by remember {
+    mutableStateOf(orgUnits.firstOrNull { (it.unitId.ifBlank { it.id }) == initial?.primaryUnitId })
+  }
+  var operationalLocation by remember { mutableStateOf(initial?.operationalLocation ?: "") }
   var designation by remember { mutableStateOf(initial?.designation ?: "") }
   var skillsText by remember { mutableStateOf(initial?.skills?.joinToString(", ") ?: "") }
-  var role by remember { mutableStateOf(initial?.roleEnum ?: UserRole.EMPLOYEE) }
+  var selectedTenantRole by remember { mutableStateOf(initial?.tenantRoleEnum ?: TenantRole.EMPLOYEE) }
   var managerId by remember { mutableStateOf(initial?.reportingManagerId ?: "") }
   var managerName by remember { mutableStateOf(initial?.reportingManagerName ?: "") }
   var active by remember { mutableStateOf(initial?.active ?: true) }
@@ -410,97 +562,75 @@ private fun EmployeeEditorDialog(
   var errorText by remember { mutableStateOf<String?>(null) }
 
   var deptMenuOpen by remember { mutableStateOf(false) }
+  var unitMenuOpen by remember { mutableStateOf(false) }
   var mgrMenuOpen by remember { mutableStateOf(false) }
 
+  val assignableTenantRoles = remember(activeTenantRole) {
+    val all = TenantRole.entries.filter { it != TenantRole.PLATFORM_SUPER_ADMIN }
+    if (activeTenantRole.isOrgAdmin) all else all.filter { !it.isOrgAdmin }
+  }
   val managerCandidates = remember(allUsers, initial) {
-    allUsers.filter {
-      it.active &&
-        it.id != initial?.id &&
-        (it.roleEnum == UserRole.ADMIN || it.roleEnum == UserRole.MANAGER)
-    }
+    allUsers.filter { it.active && it.id != initial?.id && it.tenantRoleEnum.isManagerOrAbove }
   }
 
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text(if (initial == null) "Add Employee" else "Edit Employee") },
     text = {
-      Column(
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier.verticalScroll(rememberScrollState()),
-      ) {
-        OutlinedTextField(
-          value = employeeCode,
-          onValueChange = { employeeCode = it },
-          label = { Text("Employee Code (optional)") },
-          placeholder = { Text("FS-OPS-012") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-          value = name,
-          onValueChange = { name = it },
-          label = { Text("Full Name *") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth().testTag("emp_name_input"),
-        )
-        OutlinedTextField(
-          value = designation,
-          onValueChange = { designation = it },
-          label = { Text("Designation") },
-          placeholder = { Text("e.g. Site Supervisor, Technician") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-          value = skillsText,
-          onValueChange = { skillsText = it },
-          label = { Text("Skills (comma-separated)") },
-          placeholder = { Text("electrical, audit, plumbing") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-          value = email,
-          onValueChange = { email = it },
-          label = { Text("Company Email") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-          value = mobile,
-          onValueChange = { mobile = it },
-          label = { Text("Mobile Number") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-          value = whatsapp,
-          onValueChange = { whatsapp = it },
-          label = { Text("WhatsApp E.164 (+91...)") },
-          supportingText = { Text("Auto-formats 10-digit Indian numbers to +91") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth().testTag("emp_whatsapp_input"),
-        )
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+        OutlinedTextField(value = employeeCode, onValueChange = { employeeCode = it }, label = { Text("Employee Code (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Full Name *") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("emp_name_input"))
+        OutlinedTextField(value = designation, onValueChange = { designation = it }, label = { Text("Designation") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = skillsText, onValueChange = { skillsText = it }, label = { Text("Skills (comma-separated)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Company Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = mobile, onValueChange = { mobile = it }, label = { Text("Mobile Number") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = whatsapp, onValueChange = { whatsapp = it }, label = { Text("WhatsApp E.164 (+91...)") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("emp_whatsapp_input"))
+        OutlinedTextField(value = operationalLocation, onValueChange = { operationalLocation = it }, label = { Text("Operational Location / Post") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+        if (orgUnits.isNotEmpty()) {
+          Box(modifier = Modifier.fillMaxWidth()) {
+            OutlinedTextField(
+              value = selectedUnit?.let { "${it.unitName} (${it.unitTypeEnum.label})" } ?: "Organisation Root",
+              onValueChange = {},
+              readOnly = true,
+              label = { Text("Primary Unit / Division / Station") },
+              trailingIcon = { TextButton(onClick = { unitMenuOpen = true }) { Text("Pick") } },
+              modifier = Modifier.fillMaxWidth(),
+            )
+            DropdownMenu(expanded = unitMenuOpen, onDismissRequest = { unitMenuOpen = false }) {
+              DropdownMenuItem(text = { Text("Organisation Root") }, onClick = { selectedUnit = null; unitMenuOpen = false })
+              orgUnits.forEach { u ->
+                DropdownMenuItem(text = { Text("${u.unitName} (${u.unitTypeEnum.label})") }, onClick = { selectedUnit = u; unitMenuOpen = false })
+              }
+            }
+          }
+        }
 
         Box(modifier = Modifier.fillMaxWidth()) {
           OutlinedTextField(
             value = dept,
             onValueChange = {},
             readOnly = true,
-            label = { Text("Department") },
-            trailingIcon = {
-              TextButton(onClick = { deptMenuOpen = true }) { Text("Pick") }
-            },
+            label = { Text("Primary Department") },
+            trailingIcon = { TextButton(onClick = { deptMenuOpen = true }) { Text("Pick") } },
             modifier = Modifier.fillMaxWidth(),
           )
           DropdownMenu(expanded = deptMenuOpen, onDismissRequest = { deptMenuOpen = false }) {
             departments.forEach { d ->
-              DropdownMenuItem(
-                text = { Text(d) },
-                onClick = {
-                  dept = d
-                  deptMenuOpen = false
-                },
+              DropdownMenuItem(text = { Text(d) }, onClick = { dept = d; deptMenuOpen = false })
+            }
+          }
+        }
+
+        if (departments.size > 1) {
+          Text("Additional Matrix Departments", style = MaterialTheme.typography.labelLarge)
+          FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            departments.filter { !it.equals(dept, true) }.forEach { d ->
+              val sel = extraDepts.contains(d)
+              FilterChip(
+                selected = sel,
+                onClick = { if (sel) extraDepts.remove(d) else extraDepts.add(d) },
+                label = { Text(d) },
               )
             }
           }
@@ -512,63 +642,40 @@ private fun EmployeeEditorDialog(
             onValueChange = {},
             readOnly = true,
             label = { Text("Reporting Manager") },
-            trailingIcon = {
-              TextButton(onClick = { mgrMenuOpen = true }) { Text("Pick") }
-            },
+            trailingIcon = { TextButton(onClick = { mgrMenuOpen = true }) { Text("Pick") } },
             modifier = Modifier.fillMaxWidth(),
           )
           DropdownMenu(expanded = mgrMenuOpen, onDismissRequest = { mgrMenuOpen = false }) {
-            DropdownMenuItem(
-              text = { Text("None") },
-              onClick = {
-                managerId = ""
-                managerName = ""
-                mgrMenuOpen = false
-              },
-            )
+            DropdownMenuItem(text = { Text("None") }, onClick = { managerId = ""; managerName = ""; mgrMenuOpen = false })
             managerCandidates.forEach { mgr ->
               DropdownMenuItem(
-                text = { Text("${mgr.name} (${mgr.roleEnum.label})") },
-                onClick = {
-                  managerId = mgr.userId.ifBlank { mgr.id }
-                  managerName = mgr.name
-                  mgrMenuOpen = false
-                },
+                text = { Text("${mgr.name} (${mgr.tenantRoleEnum.label})") },
+                onClick = { managerId = mgr.userId.ifBlank { mgr.id }; managerName = mgr.name; mgrMenuOpen = false },
               )
             }
           }
         }
 
-        Text("Role", style = MaterialTheme.typography.labelLarge)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          UserRole.entries.forEach { r ->
+        Text("Enterprise Role", style = MaterialTheme.typography.labelLarge)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          assignableTenantRoles.forEach { r ->
             FilterChip(
-              selected = role == r,
-              onClick = { role = r },
+              selected = selectedTenantRole == r,
+              onClick = { selectedTenantRole = r },
               label = { Text(r.label) },
             )
           }
         }
 
-        Text("Availability Status", style = MaterialTheme.typography.labelLarge)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Availability & Language", style = MaterialTheme.typography.labelLarge)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           AvailabilityStatus.entries.forEach { av ->
-            FilterChip(
-              selected = availability == av,
-              onClick = { availability = av },
-              label = { Text(av.label) },
-            )
+            FilterChip(selected = availability == av, onClick = { availability = av }, label = { Text(av.label) })
           }
         }
-
-        Text("Preferred Language", style = MaterialTheme.typography.labelLarge)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           SpeechLanguageOption.entries.forEach { lang ->
-            FilterChip(
-              selected = preferredLang == lang,
-              onClick = { preferredLang = lang },
-              label = { Text(lang.shortTag) },
-            )
+            FilterChip(selected = preferredLang == lang, onClick = { preferredLang = lang }, label = { Text(lang.shortTag) })
           }
         }
 
@@ -576,12 +683,10 @@ private fun EmployeeEditorDialog(
           Text("WhatsApp Notification Consent", modifier = Modifier.weight(1f))
           Switch(checked = waConsent, onCheckedChange = { waConsent = it })
         }
-
         Row(verticalAlignment = Alignment.CenterVertically) {
           Text("Account Active", modifier = Modifier.weight(1f))
           Switch(checked = active, onCheckedChange = { active = it })
         }
-
         if (errorText != null) {
           Text(errorText!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
@@ -598,21 +703,10 @@ private fun EmployeeEditorDialog(
             else -> {
               val parsedSkills = skillsText.split(",").map { it.trim() }.filter { it.isNotEmpty() }
               onSave(
-                name,
-                email,
-                mobile,
-                normalizedWa,
-                dept,
-                role,
-                managerId,
-                managerName,
-                active,
-                employeeCode,
-                designation,
-                parsedSkills,
-                availability,
-                preferredLang,
-                waConsent,
+                name, email, mobile, normalizedWa, dept, selectedTenantRole.toLegacyRole(),
+                managerId, managerName, active, employeeCode, designation, parsedSkills,
+                availability, preferredLang, waConsent, selectedTenantRole, selectedUnit,
+                extraDepts.toList(), operationalLocation.trim(),
               )
             }
           }
@@ -621,8 +715,6 @@ private fun EmployeeEditorDialog(
         modifier = Modifier.testTag("save_employee_button"),
       ) { Text(if (isBusy) "Saving..." else "Save") }
     },
-    dismissButton = {
-      TextButton(onClick = onDismiss) { Text("Cancel") }
-    },
+    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
   )
 }

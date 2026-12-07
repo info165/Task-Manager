@@ -12,6 +12,7 @@ export function orgSubCollection(
     | "members"
     | "employees"
     | "departments"
+    | "orgUnits"
     | "teams"
     | "tasks"
     | "taskAssignments"

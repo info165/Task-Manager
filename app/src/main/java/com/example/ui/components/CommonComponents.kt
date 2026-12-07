@@ -17,12 +17,24 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.filled.Today
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -33,6 +45,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,24 +57,38 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.DateFormatUtils
+import com.example.model.SyncStatus
 import com.example.model.TaskItem
 import com.example.model.TaskPriority
 import com.example.model.TaskStatus
+import com.example.model.TenantRole
 import com.example.model.UserRole
 import com.example.model.WhatsappConfig
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.CloudSync
-import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material3.TextButton
-import com.example.model.SyncStatus
+import com.example.ui.theme.StatusAccepted
+import com.example.ui.theme.StatusAcceptedContainer
+import com.example.ui.theme.StatusAssigned
+import com.example.ui.theme.StatusAssignedContainer
+import com.example.ui.theme.StatusBlocked
+import com.example.ui.theme.StatusBlockedContainer
+import com.example.ui.theme.StatusCompleted
+import com.example.ui.theme.StatusCompletedContainer
 import com.example.ui.theme.StatusDanger
 import com.example.ui.theme.StatusDangerContainer
+import com.example.ui.theme.StatusDueToday
+import com.example.ui.theme.StatusDueTodayContainer
+import com.example.ui.theme.StatusInProgress
+import com.example.ui.theme.StatusInProgressContainer
 import com.example.ui.theme.StatusInfo
 import com.example.ui.theme.StatusInfoContainer
+import com.example.ui.theme.StatusOverdue
+import com.example.ui.theme.StatusOverdueBorder
+import com.example.ui.theme.StatusOverdueContainer
+import com.example.ui.theme.StatusOverdueText
 import com.example.ui.theme.StatusPurple
 import com.example.ui.theme.StatusPurpleContainer
 import com.example.ui.theme.StatusSuccess
@@ -69,48 +96,81 @@ import com.example.ui.theme.StatusSuccessContainer
 import com.example.ui.theme.StatusWarning
 import com.example.ui.theme.StatusWarningContainer
 
+private data class StatusVisualSpec(
+  val containerColor: Color,
+  val contentColor: Color,
+  val label: String,
+  val icon: ImageVector,
+)
+
 @Composable
 fun StatusChip(
   status: TaskStatus,
   isOverdue: Boolean = false,
+  isDueToday: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
-  val (bg, fg, text) = when {
+  val spec = when {
     isOverdue && !status.isTerminal && status != TaskStatus.COMPLETION_SUBMITTED ->
-      Triple(StatusDangerContainer, StatusDanger, "Overdue")
+      StatusVisualSpec(StatusOverdueContainer, StatusOverdueText, "Overdue", Icons.Default.ErrorOutline)
+    status == TaskStatus.BLOCKED ->
+      StatusVisualSpec(StatusBlockedContainer, StatusBlocked, "Blocked", Icons.Default.Block)
+    status == TaskStatus.REJECTED || status == TaskStatus.DECLINED ->
+      StatusVisualSpec(StatusBlockedContainer, StatusBlocked, status.label, Icons.Default.Cancel)
+    isDueToday && !status.isTerminal && status != TaskStatus.COMPLETION_SUBMITTED ->
+      StatusVisualSpec(StatusDueTodayContainer, StatusDueToday, "Due Today", Icons.Default.Today)
     status == TaskStatus.APPROVED || status == TaskStatus.COMPLETED ->
-      Triple(StatusSuccessContainer, StatusSuccess, status.label)
-    status == TaskStatus.COMPLETION_SUBMITTED -> Triple(StatusPurpleContainer, StatusPurple, status.label)
-    status == TaskStatus.IN_PROGRESS -> Triple(StatusInfoContainer, StatusInfo, status.label)
-    status == TaskStatus.ACCEPTED -> Triple(Color(0xFFE0F2FE), Color(0xFF026AA2), status.label)
-    status == TaskStatus.BLOCKED || status == TaskStatus.REJECTED || status == TaskStatus.DECLINED ->
-      Triple(StatusDangerContainer, StatusDanger, status.label)
+      StatusVisualSpec(StatusCompletedContainer, StatusCompleted, "Completed", Icons.Default.CheckCircle)
+    status == TaskStatus.COMPLETION_SUBMITTED ->
+      StatusVisualSpec(StatusAcceptedContainer, StatusAccepted, status.label, Icons.Default.HourglassTop)
+    status == TaskStatus.IN_PROGRESS ->
+      StatusVisualSpec(StatusInProgressContainer, StatusInProgress, "In Progress", Icons.Default.PlayCircleOutline)
+    status == TaskStatus.ACCEPTED ->
+      StatusVisualSpec(StatusAcceptedContainer, StatusAccepted, "Accepted", Icons.Default.ThumbUp)
     status == TaskStatus.CANCELLED ->
-      Triple(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant, status.label)
-    else -> Triple(StatusWarningContainer, StatusWarning, status.label)
+      StatusVisualSpec(
+        MaterialTheme.colorScheme.surfaceVariant,
+        MaterialTheme.colorScheme.onSurfaceVariant,
+        "Cancelled",
+        Icons.Default.Cancel,
+      )
+    else ->
+      StatusVisualSpec(StatusAssignedContainer, StatusAssigned, "Assigned", Icons.AutoMirrored.Filled.Assignment)
   }
 
   Surface(
-    color = bg,
+    color = spec.containerColor,
     shape = RoundedCornerShape(8.dp),
-    modifier = modifier,
+    modifier = modifier.border(0.8.dp, spec.contentColor.copy(alpha = 0.25f), RoundedCornerShape(8.dp)),
   ) {
-    Text(
-      text = text,
-      color = fg,
-      style = MaterialTheme.typography.labelMedium,
-      fontWeight = FontWeight.SemiBold,
-      modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-    )
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+    ) {
+      Icon(
+        imageVector = spec.icon,
+        contentDescription = spec.label,
+        tint = spec.contentColor,
+        modifier = Modifier.size(13.dp),
+      )
+      Spacer(Modifier.width(4.dp))
+      Text(
+        text = spec.label,
+        color = spec.contentColor,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+      )
+    }
   }
 }
 
 @Composable
 fun PriorityBadge(priority: TaskPriority, modifier: Modifier = Modifier) {
   val (bg, fg) = when (priority) {
-    TaskPriority.CRITICAL -> StatusDangerContainer to StatusDanger
-    TaskPriority.HIGH -> StatusWarningContainer to StatusWarning
-    TaskPriority.MEDIUM -> StatusInfoContainer to StatusInfo
+    TaskPriority.CRITICAL -> StatusOverdueContainer to StatusOverdue
+    TaskPriority.HIGH -> StatusBlockedContainer to StatusBlocked
+    TaskPriority.MEDIUM -> StatusAssignedContainer to StatusAssigned
     TaskPriority.LOW -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
   }
   Surface(
@@ -129,24 +189,74 @@ fun PriorityBadge(priority: TaskPriority, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun RoleBadge(role: UserRole, modifier: Modifier = Modifier) {
+fun RoleBadge(
+  role: UserRole,
+  tenantRole: TenantRole? = null,
+  modifier: Modifier = Modifier,
+) {
   val (bg, fg) = when (role) {
-    UserRole.ADMIN -> StatusInfoContainer to StatusInfo
-    UserRole.MANAGER -> StatusPurpleContainer to StatusPurple
-    UserRole.EMPLOYEE -> StatusSuccessContainer to StatusSuccess
+    UserRole.ADMIN -> StatusAssignedContainer to StatusAssigned
+    UserRole.MANAGER -> StatusAcceptedContainer to StatusAccepted
+    UserRole.EMPLOYEE -> StatusInProgressContainer to StatusInProgress
   }
+  val text = tenantRole?.label ?: role.label
   Surface(
     color = bg,
     shape = RoundedCornerShape(8.dp),
     modifier = modifier,
   ) {
     Text(
-      text = role.label,
+      text = text,
       color = fg,
       style = MaterialTheme.typography.labelMedium,
       fontWeight = FontWeight.SemiBold,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
       modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
     )
+  }
+}
+
+@Composable
+fun EnterpriseOrgLogoBadge(
+  organizationName: String,
+  logoUrl: String = "",
+  size: Dp = 40.dp,
+  modifier: Modifier = Modifier,
+) {
+  val initials = organizationName
+    .split(Regex("\\s+"))
+    .filter { it.isNotBlank() }
+    .take(2)
+    .joinToString("") { it.first().uppercaseChar().toString() }
+    .ifBlank { "TM" }
+
+  if (logoUrl.startsWith("http")) {
+    AsyncImage(
+      model = logoUrl,
+      contentDescription = "$organizationName logo",
+      contentScale = ContentScale.Crop,
+      modifier = modifier
+        .size(size)
+        .clip(RoundedCornerShape(10.dp))
+        .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(10.dp)),
+    )
+  } else {
+    Box(
+      contentAlignment = Alignment.Center,
+      modifier = modifier
+        .size(size)
+        .clip(RoundedCornerShape(10.dp))
+        .background(Color.White.copy(alpha = 0.16f))
+        .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(10.dp)),
+    ) {
+      Text(
+        text = initials,
+        color = Color.White,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.Bold,
+      )
+    }
   }
 }
 
@@ -213,17 +323,23 @@ fun MetricKpiCard(
   icon: ImageVector,
   accentColor: Color,
   onClick: (() -> Unit)? = null,
+  containerTint: Color = MaterialTheme.colorScheme.surface,
   modifier: Modifier = Modifier,
 ) {
   Card(
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    colors = CardDefaults.cardColors(containerColor = containerTint),
     shape = MaterialTheme.shapes.medium,
     elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     modifier = modifier
-      .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
+      .border(
+        width = 1.dp,
+        color = if (containerTint != MaterialTheme.colorScheme.surface) accentColor.copy(alpha = 0.35f)
+        else MaterialTheme.colorScheme.outlineVariant,
+        shape = MaterialTheme.shapes.medium,
+      )
       .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
   ) {
-    Column(modifier = Modifier.padding(14.dp)) {
+    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
       Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -232,30 +348,31 @@ fun MetricKpiCard(
         Box(
           contentAlignment = Alignment.Center,
           modifier = Modifier
-            .size(36.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(accentColor.copy(alpha = 0.12f)),
+            .size(26.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .background(accentColor.copy(alpha = 0.14f)),
         ) {
           Icon(
             imageVector = icon,
             contentDescription = title,
             tint = accentColor,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(15.dp),
           )
         }
         Text(
           text = value,
-          style = MaterialTheme.typography.headlineMedium,
-          color = MaterialTheme.colorScheme.onSurface,
+          style = MaterialTheme.typography.titleLarge,
+          color = if (containerTint != MaterialTheme.colorScheme.surface) accentColor
+          else MaterialTheme.colorScheme.onSurface,
           fontWeight = FontWeight.Bold,
         )
       }
-      Spacer(modifier = Modifier.height(10.dp))
+      Spacer(modifier = Modifier.height(3.dp))
       Text(
         text = title,
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 2,
+        maxLines = 1,
         overflow = TextOverflow.Ellipsis,
       )
     }
@@ -269,15 +386,32 @@ fun TaskSummaryCard(
   modifier: Modifier = Modifier,
 ) {
   val overdue = task.isOverdue()
+  val dueToday = task.isDueToday()
+  val ownerDisplay = task.assignedEmployeeNames.firstOrNull()?.takeIf { it.isNotBlank() }
+    ?.let { first ->
+      if (task.assignedEmployeeNames.size > 1) "$first +${task.assignedEmployeeNames.size - 1}"
+      else first
+    }
+    ?: task.teamName.ifBlank { "Unassigned" }
+  val deptUnitLabel = buildString {
+    append(task.department.ifBlank { "Operations" })
+    if (task.unitName.isNotBlank()) {
+      append(" • ")
+      append(task.unitName)
+    }
+  }
+
   Card(
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    colors = CardDefaults.cardColors(
+      containerColor = if (overdue) StatusOverdueContainer else MaterialTheme.colorScheme.surface,
+    ),
     shape = MaterialTheme.shapes.medium,
-    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     modifier = modifier
       .fillMaxWidth()
       .border(
         width = 1.dp,
-        color = if (overdue) StatusDanger.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant,
+        color = if (overdue) StatusOverdueBorder else MaterialTheme.colorScheme.outlineVariant,
         shape = MaterialTheme.shapes.medium,
       )
       .clickable(onClick = onClick)
@@ -292,12 +426,12 @@ fun TaskSummaryCard(
         Text(
           text = task.taskCode,
           style = MaterialTheme.typography.labelSmall,
-          color = MaterialTheme.colorScheme.primary,
+          color = if (overdue) StatusOverdueText else MaterialTheme.colorScheme.primary,
           fontWeight = FontWeight.Bold,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
           PriorityBadge(priority = task.priorityEnum)
-          StatusChip(status = task.statusEnum, isOverdue = overdue)
+          StatusChip(status = task.statusEnum, isOverdue = overdue, isDueToday = dueToday)
         }
       }
 
@@ -306,50 +440,199 @@ fun TaskSummaryCard(
       Text(
         text = task.title,
         style = MaterialTheme.typography.titleMedium,
-        color = MaterialTheme.colorScheme.onSurface,
+        color = if (overdue) StatusOverdueText else MaterialTheme.colorScheme.onSurface,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
       )
 
-      if (task.description.isNotBlank()) {
-        Spacer(modifier = Modifier.height(4.dp))
+      Spacer(modifier = Modifier.height(6.dp))
+
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Icon(
+          imageVector = Icons.Default.Person,
+          contentDescription = "Task Owner",
+          tint = if (overdue) StatusOverdueText else MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.size(14.dp),
+        )
+        Spacer(Modifier.width(4.dp))
         Text(
-          text = task.description,
+          text = "$ownerDisplay • $deptUnitLabel",
           style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          maxLines = 2,
+          color = if (overdue) StatusOverdueText else MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
           overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
         )
       }
 
-      Spacer(modifier = Modifier.height(12.dp))
+      Spacer(modifier = Modifier.height(8.dp))
 
       Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = Modifier.fillMaxWidth(),
       ) {
-        Text(
-          text = "${task.department} • ${task.assignedEmployeeNames.size} assignee(s)",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-          modifier = Modifier.weight(1f),
-        )
-        Spacer(modifier = Modifier.width(8.dp))
+        if (task.estimatedDurationMinutes > 0) {
+          Text(
+            text = "Est: ${task.estimatedDurationMinutes}m",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (overdue) StatusOverdueText else MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        } else {
+          Spacer(Modifier.width(1.dp))
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
           Icon(
             imageVector = Icons.Default.AccessTime,
             contentDescription = "Deadline",
-            tint = if (overdue) StatusDanger else MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = when {
+              overdue -> StatusOverdueText
+              dueToday -> StatusDueToday
+              else -> MaterialTheme.colorScheme.onSurfaceVariant
+            },
             modifier = Modifier.size(14.dp),
           )
           Spacer(modifier = Modifier.width(4.dp))
           Text(
-            text = DateFormatUtils.formatDateOnly(task.deadlineAt),
+            text = DateFormatUtils.formatDateTime(task.deadlineAt),
             style = MaterialTheme.typography.labelMedium,
-            color = if (overdue) StatusDanger else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = when {
+              overdue -> StatusOverdueText
+              dueToday -> StatusDueToday
+              else -> MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            fontWeight = if (overdue || dueToday) FontWeight.SemiBold else FontWeight.Normal,
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun AttentionIndicatorCard(
+  label: String,
+  count: Int,
+  containerColor: Color,
+  contentColor: Color,
+  borderColor: Color,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    color = containerColor,
+    shape = RoundedCornerShape(14.dp),
+    modifier = modifier
+      .border(1.dp, borderColor, RoundedCornerShape(14.dp))
+      .clickable(onClick = onClick),
+  ) {
+    Column(
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+      verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+      Text(
+        text = count.toString(),
+        style = MaterialTheme.typography.titleLarge,
+        fontWeight = FontWeight.Bold,
+        color = contentColor,
+      )
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = contentColor,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
+
+@Composable
+fun SimpleHomeTaskCard(
+  title: String,
+  assigneeLabel: String,
+  deadlineText: String,
+  status: TaskStatus,
+  isOverdue: Boolean,
+  isDueToday: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val cardBg = if (isOverdue) StatusOverdueContainer else MaterialTheme.colorScheme.surface
+  val borderColor = if (isOverdue) StatusOverdueBorder else MaterialTheme.colorScheme.outlineVariant
+  val titleColor = if (isOverdue) StatusOverdueText else MaterialTheme.colorScheme.onSurface
+  val metaColor = if (isOverdue) StatusOverdueText else MaterialTheme.colorScheme.onSurfaceVariant
+
+  Card(
+    colors = CardDefaults.cardColors(containerColor = cardBg),
+    shape = RoundedCornerShape(14.dp),
+    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    modifier = modifier
+      .fillMaxWidth()
+      .border(1.dp, borderColor, RoundedCornerShape(14.dp))
+      .clickable(onClick = onClick),
+  ) {
+    Column(
+      modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Text(
+          text = title,
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.SemiBold,
+          color = titleColor,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f).padding(end = 10.dp),
+        )
+        StatusChip(status = status, isOverdue = isOverdue, isDueToday = isDueToday)
+      }
+      Row(
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          modifier = Modifier.weight(1f).padding(end = 8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Default.Person,
+            contentDescription = null,
+            tint = metaColor,
+            modifier = Modifier.size(14.dp),
+          )
+          Spacer(Modifier.width(4.dp))
+          Text(
+            text = assigneeLabel,
+            style = MaterialTheme.typography.bodySmall,
+            color = metaColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Icon(
+            imageVector = Icons.Default.AccessTime,
+            contentDescription = null,
+            tint = metaColor,
+            modifier = Modifier.size(14.dp),
+          )
+          Spacer(Modifier.width(4.dp))
+          Text(
+            text = deadlineText,
+            style = MaterialTheme.typography.labelMedium,
+            color = metaColor,
+            fontWeight = if (isOverdue || isDueToday) FontWeight.SemiBold else FontWeight.Normal,
           )
         }
       }
@@ -566,4 +849,3 @@ fun PersistenceErrorBanner(
     }
   }
 }
-

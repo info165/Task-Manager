@@ -50,6 +50,7 @@ import {
   isOrgAdminRole,
   tenantRoleToLegacyRole,
 } from "../types";
+import { createEnterpriseRouter } from "./enterpriseRoutes";
 import { normalizePhoneToE164 } from "../whatsapp/commandParser";
 import { WhatsAppProvider } from "../whatsapp/provider";
 import { FunscholarWhatsAppService } from "../whatsapp/service";
@@ -74,12 +75,17 @@ const inviteMemberSchema = z.object({
     .enum([
       "ORGANIZATION_OWNER",
       "ORGANIZATION_ADMIN",
+      "ZONE_ADMIN",
+      "DIVISION_ADMIN",
       "DEPARTMENT_HEAD",
+      "UNIT_IN_CHARGE",
       "MANAGER",
       "EMPLOYEE",
     ])
     .default("EMPLOYEE"),
   department: z.string().min(1).max(80).default("Operations"),
+  primaryUnitId: z.string().max(128).default(""),
+  primaryUnitName: z.string().max(120).default(""),
 });
 
 const notifySchema = z.object({
@@ -130,12 +136,16 @@ const confirmVoiceTaskSchema = z.object({
   description: z.string().max(4000).default(""),
   additionalInstructions: z.string().max(2000).default(""),
   department: z.string().min(1).max(80),
+  unitId: z.string().max(128).default(""),
+  unitName: z.string().max(120).default(""),
   requiredDesignation: z.string().max(80).default(""),
   requiredSkills: z.array(z.string().max(60)).max(20).default([]),
   location: z.string().max(150).default(""),
   completionEvidenceRequired: z.boolean().default(false),
   priority: z.enum(["LOW", "MEDIUM", "HIGH", "CRITICAL"]).default("MEDIUM"),
+  scheduledStartIso: z.string().nullable().optional(),
   deadlineIso: z.string().min(4),
+  estimatedDurationMinutes: z.number().int().min(0).max(525600).default(0),
   assignedEmployeeIds: z.array(z.string().regex(SAFE_DOC_ID_REGEX)).min(1).max(50),
   teamId: z.string().max(128).default(""),
   teamName: z.string().max(80).default(""),
@@ -167,6 +177,7 @@ export function createApiRouter(
   });
 
   router.use(requireAuth);
+  router.use(createEnterpriseRouter(firebase));
 
   /**
    * GET /api/diagnostics/firestore
@@ -428,6 +439,8 @@ export function createApiRouter(
           whatsappNumber: parsed.data.whatsappNumber,
           role: parsed.data.role as TenantRole,
           department: parsed.data.department,
+          primaryUnitId: parsed.data.primaryUnitId,
+          primaryUnitName: parsed.data.primaryUnitName,
         });
         res.status(201).json({ ok: true, ...out });
       } catch (err) {
@@ -489,6 +502,9 @@ export function createApiRouter(
           role: inv.role,
           departmentId: inv.departmentId || "operations",
           department: inv.department || "Operations",
+          primaryUnitId: inv.primaryUnitId || "",
+          primaryUnitName: inv.primaryUnitName || "",
+          authorizedUnitIds: inv.primaryUnitId ? [inv.primaryUnitId] : [],
           reportingManagerId: "",
           reportingManagerName: "",
           managerUids: [],
@@ -507,6 +523,9 @@ export function createApiRouter(
           role: inv.role,
           departmentId: inv.departmentId || "operations",
           department: inv.department || "Operations",
+          primaryUnitId: inv.primaryUnitId || "",
+          primaryUnitName: inv.primaryUnitName || "",
+          authorizedUnitIds: inv.primaryUnitId ? [inv.primaryUnitId] : [],
           reportingManagerId: "",
           reportingManagerName: "",
           managerUids: [],
@@ -527,6 +546,10 @@ export function createApiRouter(
           whatsappNumber: inv.whatsappNumber || ctx.profile.whatsappNumber || "",
           departmentId: inv.departmentId || "operations",
           department: inv.department || "Operations",
+          primaryUnitId: inv.primaryUnitId || "",
+          primaryUnitName: inv.primaryUnitName || "",
+          unitIds: inv.primaryUnitId ? [inv.primaryUnitId] : [],
+          unitHierarchyIds: inv.primaryUnitId ? [inv.primaryUnitId] : [],
           designation: inv.role,
           skills: [],
           role: tenantRoleToLegacyRole(inv.role),
@@ -1276,6 +1299,19 @@ export function createApiRouter(
         }
 
         const deadlineTs = Timestamp.fromMillis(deadlineMs);
+        const scheduledMs = data.scheduledStartIso ? Date.parse(data.scheduledStartIso) : NaN;
+        const scheduledTs = !Number.isNaN(scheduledMs) ? Timestamp.fromMillis(scheduledMs) : null;
+        let resolvedUnitPath = "";
+        let resolvedUnitHierarchyIds: string[] = data.unitId ? [data.unitId] : [];
+        if (data.unitId) {
+          const uSnap = await orgSubCollection(firebase.db, orgId, "orgUnits").doc(data.unitId).get();
+          if (uSnap.exists) {
+            resolvedUnitPath = String(uSnap.data()?.unitPath || "");
+            if (Array.isArray(uSnap.data()?.unitHierarchyIds)) {
+              resolvedUnitHierarchyIds = uSnap.data()!.unitHierarchyIds as string[];
+            }
+          }
+        }
         const batch = firebase.db.batch();
         const taskRef = orgExists
           ? orgSubCollection(firebase.db, orgId, "tasks").doc(taskCode)
@@ -1290,6 +1326,12 @@ export function createApiRouter(
           requiredDesignation: data.requiredDesignation.trim().slice(0, 80),
           requiredSkills: data.requiredSkills.slice(0, 20),
           location: data.location.trim().slice(0, 150),
+          unitId: data.unitId || "",
+          unitName: data.unitName || "",
+          unitPath: resolvedUnitPath,
+          unitHierarchyIds: resolvedUnitHierarchyIds,
+          scheduledStartAt: scheduledTs,
+          estimatedDurationMinutes: data.estimatedDurationMinutes || 0,
           completionEvidenceRequired: data.completionEvidenceRequired,
           createdViaVoice: true,
           voiceDraftId: draftId,
@@ -1330,6 +1372,11 @@ export function createApiRouter(
             taskTitle: data.title.trim().slice(0, 150),
             department: data.department.trim().slice(0, 80),
             priority: data.priority,
+            unitId: data.unitId || "",
+            unitName: data.unitName || "",
+            unitHierarchyIds: resolvedUnitHierarchyIds,
+            scheduledStartAt: scheduledTs,
+            estimatedDurationMinutes: data.estimatedDurationMinutes || 0,
             employeeId: a.uid,
             employeeName: a.doc.name,
             employeeWhatsapp: a.doc.whatsappNumber || "",

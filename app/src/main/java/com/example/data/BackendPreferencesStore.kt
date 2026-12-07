@@ -20,6 +20,7 @@ data class LocalBackendPreferences(
   val webhookEndpoint: String = "",
   val businessPhoneNumber: String = "",
   val autoSendOnTaskAssign: Boolean? = null,
+  val darkModeEnabled: Boolean = false,
 ) {
   val effectiveBackendServiceUrl: String
     get() = (storedBackendServiceUrl ?: BackendPreferencesStore.DEFAULT_CLOUD_RUN_BACKEND_URL)
@@ -28,7 +29,7 @@ data class LocalBackendPreferences(
 }
 
 /**
- * Persists non-secret Cloud Run endpoint settings locally using Jetpack DataStore.
+ * Persists non-secret Cloud Run endpoint settings and UI theme locally using Jetpack DataStore.
  * Never stores Meta access tokens, app secrets, verify tokens, or API keys.
  */
 class BackendPreferencesStore(
@@ -42,10 +43,17 @@ class BackendPreferencesStore(
       webhookEndpoint = prefs[KEY_WEBHOOK_ENDPOINT].orEmpty().trim(),
       businessPhoneNumber = prefs[KEY_BUSINESS_PHONE].orEmpty().trim(),
       autoSendOnTaskAssign = prefs[KEY_AUTO_SEND_WHATSAPP],
+      darkModeEnabled = prefs[KEY_DARK_MODE_ENABLED] ?: false,
     )
   }
 
   suspend fun getPreferences(): LocalBackendPreferences = configFlow.first()
+
+  suspend fun setDarkModeEnabled(enabled: Boolean) {
+    dataStore.edit { prefs ->
+      prefs[KEY_DARK_MODE_ENABLED] = enabled
+    }
+  }
 
   suspend fun saveSettings(
     backendServiceUrl: String,
@@ -69,5 +77,6 @@ class BackendPreferencesStore(
     private val KEY_WEBHOOK_ENDPOINT = stringPreferencesKey("webhook_endpoint")
     private val KEY_BUSINESS_PHONE = stringPreferencesKey("business_phone_number")
     private val KEY_AUTO_SEND_WHATSAPP = booleanPreferencesKey("auto_send_on_task_assign")
+    private val KEY_DARK_MODE_ENABLED = booleanPreferencesKey("dark_mode_enabled")
   }
 }

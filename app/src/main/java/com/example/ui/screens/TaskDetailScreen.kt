@@ -233,6 +233,9 @@ fun TaskDetailScreen(
             HorizontalDivider()
 
             InfoLine("Department", task.department)
+            if (task.unitName.isNotBlank() || task.unitPath.isNotBlank()) {
+              InfoLine("Unit / Division", task.unitName.ifBlank { task.unitPath })
+            }
             if (task.requiredDesignation.isNotBlank()) {
               InfoLine("Required Designation", task.requiredDesignation)
             }
@@ -243,7 +246,13 @@ fun TaskDetailScreen(
               InfoLine("Location", task.location)
             }
             InfoLine("Created By", "${task.createdByName} on ${DateFormatUtils.formatDateTime(task.createdAt)}")
+            if (task.scheduledStartAt != null) {
+              InfoLine("Scheduled Start", DateFormatUtils.formatDateTime(task.scheduledStartAt))
+            }
             InfoLine("Deadline", DateFormatUtils.formatDateTime(task.deadlineAt))
+            if (task.estimatedDurationMinutes > 0) {
+              InfoLine("Estimated Duration", "${task.estimatedDurationMinutes} mins")
+            }
             if (task.teamName.isNotBlank()) {
               InfoLine("Team", task.teamName)
             }

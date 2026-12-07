@@ -141,6 +141,7 @@ fun LoginScreen(
       .imePadding(),
   ) {
     val viewportHeight = maxHeight
+    val compactHeight = viewportHeight < 640.dp
 
     Column(
       horizontalAlignment = Alignment.CenterHorizontally,
@@ -148,29 +149,32 @@ fun LoginScreen(
         .fillMaxWidth()
         .defaultMinSize(minHeight = viewportHeight)
         .verticalScroll(rememberScrollState())
-        .padding(horizontal = 24.dp, vertical = 28.dp),
+        .padding(
+          horizontal = 24.dp,
+          vertical = if (compactHeight) 8.dp else 28.dp,
+        ),
     ) {
       // Top minimalist product identity
       Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
-        modifier = Modifier.padding(top = 8.dp),
+        modifier = Modifier.padding(top = if (compactHeight) 0.dp else 8.dp),
       ) {
         Box(
           contentAlignment = Alignment.Center,
           modifier = Modifier
-            .size(34.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .size(if (compactHeight) 28.dp else 34.dp)
+            .clip(RoundedCornerShape(if (compactHeight) 8.dp else 10.dp))
             .background(MaterialTheme.colorScheme.primaryContainer),
         ) {
           Icon(
             imageVector = Icons.Rounded.TaskAlt,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(if (compactHeight) 16.dp else 20.dp),
           )
         }
-        Spacer(modifier = Modifier.width(10.dp))
+        Spacer(modifier = Modifier.width(8.dp))
         Text(
           text = stringResource(R.string.app_name),
           style = MaterialTheme.typography.titleLarge,
@@ -179,8 +183,12 @@ fun LoginScreen(
         )
       }
 
-      Spacer(modifier = Modifier.weight(1f, fill = true))
-      Spacer(modifier = Modifier.height(24.dp))
+      if (!compactHeight) {
+        Spacer(modifier = Modifier.weight(1f, fill = true))
+        Spacer(modifier = Modifier.height(24.dp))
+      } else {
+        Spacer(modifier = Modifier.height(6.dp))
+      }
 
       // Balanced central workspace column for phones and tablets
       Column(
@@ -191,25 +199,35 @@ fun LoginScreen(
       ) {
         Text(
           text = "Welcome back.",
-          style = MaterialTheme.typography.displaySmall,
+          style = if (compactHeight) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.displaySmall,
           fontWeight = FontWeight.Bold,
           color = MaterialTheme.colorScheme.onBackground,
           textAlign = TextAlign.Center,
         )
 
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Text(
-          text = stringResource(R.string.app_subtitle),
-          style = MaterialTheme.typography.bodyLarge,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          textAlign = TextAlign.Center,
-        )
-
-        Spacer(modifier = Modifier.height(28.dp))
+        if (!compactHeight) {
+          Spacer(modifier = Modifier.height(10.dp))
+          Text(
+            text = stringResource(R.string.app_subtitle),
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+          )
+          Spacer(modifier = Modifier.height(28.dp))
+        } else {
+          Spacer(modifier = Modifier.height(2.dp))
+          Text(
+            text = stringResource(R.string.app_subtitle),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+          )
+          Spacer(modifier = Modifier.height(8.dp))
+        }
 
         Surface(
-          shape = RoundedCornerShape(24.dp),
+          shape = RoundedCornerShape(if (compactHeight) 18.dp else 24.dp),
           color = MaterialTheme.colorScheme.surface,
           tonalElevation = 0.dp,
           shadowElevation = 2.dp,
@@ -224,22 +242,27 @@ fun LoginScreen(
           Column(
             modifier = Modifier
               .fillMaxWidth()
-              .padding(horizontal = 24.dp, vertical = 26.dp),
+              .padding(
+                horizontal = if (compactHeight) 16.dp else 24.dp,
+                vertical = if (compactHeight) 12.dp else 26.dp,
+              ),
           ) {
-            Text(
-              text = "Sign in",
-              style = MaterialTheme.typography.headlineSmall,
-              fontWeight = FontWeight.SemiBold,
-              color = MaterialTheme.colorScheme.onSurface,
-            )
+            if (!compactHeight) {
+              Text(
+                text = "Sign in",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
 
-            Spacer(modifier = Modifier.height(4.dp))
+              Spacer(modifier = Modifier.height(4.dp))
 
-            Text(
-              text = "Use your company account credentials to continue.",
-              style = MaterialTheme.typography.bodyMedium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+              Text(
+                text = "Use your company account credentials to continue.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
 
             AnimatedVisibility(
               visible = errorMessage != null,
@@ -247,7 +270,7 @@ fun LoginScreen(
               exit = fadeOut(),
             ) {
               Column {
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(if (compactHeight) 8.dp else 16.dp))
                 LoginStatusNotice(
                   message = errorMessage.orEmpty(),
                   isError = true,
@@ -265,7 +288,7 @@ fun LoginScreen(
               exit = fadeOut(),
             ) {
               Column {
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(if (compactHeight) 8.dp else 16.dp))
                 LoginStatusNotice(
                   message = infoMessage.orEmpty(),
                   isError = false,
@@ -274,7 +297,7 @@ fun LoginScreen(
               }
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(if (compactHeight) 4.dp else 20.dp))
 
             OutlinedTextField(
               value = email,
@@ -308,7 +331,7 @@ fun LoginScreen(
                 .testTag("email_input"),
             )
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(if (compactHeight) 8.dp else 14.dp))
 
             OutlinedTextField(
               value = password,
@@ -359,7 +382,7 @@ fun LoginScreen(
               horizontalArrangement = Arrangement.End,
               modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 4.dp),
+                .padding(top = if (compactHeight) 0.dp else 4.dp),
             ) {
               TextButton(
                 onClick = {
@@ -378,7 +401,7 @@ fun LoginScreen(
               }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(if (compactHeight) 2.dp else 10.dp))
 
             Button(
               onClick = { submitSignIn() },
@@ -397,7 +420,7 @@ fun LoginScreen(
               ),
               modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
+                .height(if (compactHeight) 48.dp else 52.dp)
                 .testTag("email_sign_in_button"),
             ) {
               if (isSubmitting) {
@@ -447,28 +470,33 @@ fun LoginScreen(
               )
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Text(
-              text = "Authorised employees only.",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              textAlign = TextAlign.Center,
-              modifier = Modifier.fillMaxWidth(),
-            )
+            if (!compactHeight) {
+              Spacer(modifier = Modifier.height(16.dp))
+              Text(
+                text = "Authorised employees only.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+              )
+            }
           }
         }
       }
 
-      Spacer(modifier = Modifier.height(24.dp))
-      Spacer(modifier = Modifier.weight(1f, fill = true))
+      if (!compactHeight) {
+        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.weight(1f, fill = true))
+      } else {
+        Spacer(modifier = Modifier.height(6.dp))
+      }
 
       Text(
         text = "© Funscholar",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center,
-        modifier = Modifier.padding(bottom = 8.dp),
+        modifier = Modifier.padding(bottom = if (compactHeight) 2.dp else 8.dp),
       )
     }
   }

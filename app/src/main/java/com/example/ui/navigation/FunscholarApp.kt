@@ -16,24 +16,30 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Assignment
+import androidx.compose.material.icons.automirrored.rounded.Assignment
 import androidx.compose.material.icons.filled.Apartment
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Assessment
-import androidx.compose.material.icons.filled.Badge
-import androidx.compose.material.icons.filled.Dashboard
-import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.rounded.Assessment
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -52,9 +58,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
@@ -76,20 +84,24 @@ import com.example.auth.signOut
 import com.example.data.BackendPreferencesStore
 import com.example.data.FunscholarRepository
 import com.example.model.IntegrationSettingsDoc
+import com.example.model.TaskStatus
 import com.example.model.UiState
 import com.example.model.UserProfile
 import com.example.model.UserRole
 import com.example.model.WhatsappConfig
 import com.example.ui.components.ErrorBannerCard
 import com.example.ui.components.PersistenceErrorBanner
-import com.example.ui.components.SyncStatusPill
 import com.example.ui.screens.AdminDashboardScreen
 import com.example.ui.screens.CreateTaskScreen
 import com.example.ui.screens.EmployeeDashboardScreen
 import com.example.ui.screens.EmployeesScreen
 import com.example.ui.screens.InviteMemberDialog
 import com.example.ui.screens.LoginScreen
+import com.example.ui.screens.OnboardingWizardScreen
+import com.example.ui.screens.OrgHierarchyScreen
 import com.example.ui.screens.OrganizationSwitcherDialog
+import com.example.ui.screens.PeopleHubScreen
+import com.example.ui.screens.PlatformAdminScreen
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.RoutingRulesScreen
 import com.example.ui.screens.TaskDetailScreen
@@ -98,6 +110,9 @@ import com.example.ui.screens.TeamsScreen
 import com.example.ui.screens.VoiceTaskConfirmScreen
 import com.example.ui.screens.WhatsappSettingsScreen
 import com.example.ui.screens.WorkspaceOnboardingScreen
+import com.example.ui.theme.CorporateBlue
+import com.example.ui.theme.CorporateBlueContainer
+import com.example.ui.theme.StatusOverdue
 import com.example.viewmodel.FunscholarViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -107,6 +122,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 object AppRoutes {
   const val ROUTE_HOME = "home"
   const val ROUTE_TASKS = "tasks"
+  const val ROUTE_PEOPLE = "people"
   const val ROUTE_EMPLOYEES = "employees"
   const val ROUTE_TEAMS = "teams"
   const val ROUTE_REPORTS = "reports"
@@ -114,6 +130,9 @@ object AppRoutes {
   const val ROUTE_CREATE_TASK = "create_task"
   const val ROUTE_VOICE_CONFIRM = "voice_confirm"
   const val ROUTE_ROUTING_RULES = "routing_rules"
+  const val ROUTE_HIERARCHY = "org_hierarchy"
+  const val ROUTE_ONBOARDING_WIZARD = "onboarding_wizard"
+  const val ROUTE_PLATFORM_ADMIN = "platform_admin"
   const val ROUTE_TASK_DETAIL = "task_detail/{taskId}"
 
   fun taskDetail(taskId: String): String = "task_detail/$taskId"
@@ -262,20 +281,30 @@ private fun AuthenticatedWorkspace(
   }
   val previewOverride by viewModel.previewRoleOverride.collectAsStateWithLifecycle()
   val usersState by viewModel.usersState.collectAsStateWithLifecycle()
+  val filteredUsersState by viewModel.filteredUsersState.collectAsStateWithLifecycle()
   val teamsState by viewModel.teamsState.collectAsStateWithLifecycle()
   val tasksState by viewModel.tasksState.collectAsStateWithLifecycle()
+  val filteredTasksState by viewModel.filteredTasksState.collectAsStateWithLifecycle()
   val assignmentsState by viewModel.assignmentsState.collectAsStateWithLifecycle()
   val eventsState by viewModel.taskEventsState.collectAsStateWithLifecycle()
   val waMessagesState by viewModel.whatsappMessagesState.collectAsStateWithLifecycle()
   val waConfigState by viewModel.whatsappConfigState.collectAsStateWithLifecycle()
   val departmentsState by viewModel.departmentsState.collectAsStateWithLifecycle()
+  val departmentRecordsState by viewModel.departmentRecordsState.collectAsStateWithLifecycle()
+  val orgUnitsState by viewModel.orgUnitsState.collectAsStateWithLifecycle()
+  val selectedHierarchyUnitId by viewModel.selectedHierarchyUnitId.collectAsStateWithLifecycle()
+  val hierarchyTemplates by viewModel.hierarchyTemplates.collectAsStateWithLifecycle()
+  val operationalReportState by viewModel.operationalReportState.collectAsStateWithLifecycle()
+  val platformOrganizations by viewModel.platformOrganizations.collectAsStateWithLifecycle()
+  val bulkImportResult by viewModel.bulkImportResult.collectAsStateWithLifecycle()
   val routingRulesState by viewModel.routingRulesState.collectAsStateWithLifecycle()
   val integrationSettingsState by viewModel.integrationSettingsState.collectAsStateWithLifecycle()
   val voiceDraft by viewModel.voiceDraft.collectAsStateWithLifecycle()
-  val voiceProcessingError by viewModel.voiceProcessingError.collectAsStateWithLifecycle()
   val integrationHealth by viewModel.integrationHealth.collectAsStateWithLifecycle()
   val lastTestDispatch by viewModel.lastTestDispatch.collectAsStateWithLifecycle()
   val whatsappIntegrationError by viewModel.whatsappIntegrationError.collectAsStateWithLifecycle()
+  val lastTaskCreationOutcome by viewModel.lastTaskCreationOutcome.collectAsStateWithLifecycle()
+  val darkModeEnabled by viewModel.darkModeEnabled.collectAsStateWithLifecycle()
   val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
 
   var showOrgSwitcherDialog by remember { mutableStateOf(false) }
@@ -295,36 +324,33 @@ private fun AuthenticatedWorkspace(
 
   val profile = (profileState as? UiState.Success)?.data
   val users = (usersState as? UiState.Success)?.data ?: emptyList()
+  val filteredUsers = (filteredUsersState as? UiState.Success)?.data ?: users
   val teams = (teamsState as? UiState.Success)?.data ?: emptyList()
   val tasks = (tasksState as? UiState.Success)?.data ?: emptyList()
+  val filteredTasks = (filteredTasksState as? UiState.Success)?.data ?: tasks
   val assignments = (assignmentsState as? UiState.Success)?.data ?: emptyList()
   val events = (eventsState as? UiState.Success)?.data ?: emptyList()
   val waMessages = (waMessagesState as? UiState.Success)?.data ?: emptyList()
   val waConfig = (waConfigState as? UiState.Success)?.data ?: WhatsappConfig()
   val departments = (departmentsState as? UiState.Success)?.data ?: FunscholarRepository.DEFAULT_DEPARTMENTS
+  val departmentRecords = (departmentRecordsState as? UiState.Success)?.data ?: emptyList()
+  val orgUnits = (orgUnitsState as? UiState.Success)?.data ?: emptyList()
   val routingRules = (routingRulesState as? UiState.Success)?.data ?: emptyList()
   val integrationSettings = (integrationSettingsState as? UiState.Success)?.data ?: IntegrationSettingsDoc()
 
   val navTabs = remember(effectiveRole) {
     when (effectiveRole) {
-      UserRole.ADMIN -> listOf(
-        NavTab(AppRoutes.ROUTE_HOME, "Dashboard", Icons.Default.Dashboard),
-        NavTab(AppRoutes.ROUTE_TASKS, "Tasks", Icons.AutoMirrored.Filled.Assignment),
-        NavTab(AppRoutes.ROUTE_EMPLOYEES, "Staff", Icons.Default.Badge),
-        NavTab(AppRoutes.ROUTE_REPORTS, "Reports", Icons.Default.Assessment),
-        NavTab(AppRoutes.ROUTE_SETTINGS, "WhatsApp", Icons.Default.Settings),
-      )
-      UserRole.MANAGER -> listOf(
-        NavTab(AppRoutes.ROUTE_HOME, "Dashboard", Icons.Default.Dashboard),
-        NavTab(AppRoutes.ROUTE_TASKS, "Tasks", Icons.AutoMirrored.Filled.Assignment),
-        NavTab(AppRoutes.ROUTE_TEAMS, "Teams", Icons.Default.Groups),
-        NavTab(AppRoutes.ROUTE_REPORTS, "Reports", Icons.Default.Assessment),
-        NavTab(AppRoutes.ROUTE_SETTINGS, "Settings", Icons.Default.Settings),
+      UserRole.ADMIN, UserRole.MANAGER -> listOf(
+        NavTab(AppRoutes.ROUTE_HOME, "Home", Icons.Rounded.Home),
+        NavTab(AppRoutes.ROUTE_TASKS, "Tasks", Icons.AutoMirrored.Rounded.Assignment),
+        NavTab(AppRoutes.ROUTE_PEOPLE, "People", Icons.Rounded.Groups),
+        NavTab(AppRoutes.ROUTE_REPORTS, "Reports", Icons.Rounded.Assessment),
+        NavTab(AppRoutes.ROUTE_SETTINGS, "Settings", Icons.Rounded.Settings),
       )
       UserRole.EMPLOYEE -> listOf(
-        NavTab(AppRoutes.ROUTE_HOME, "My Hub", Icons.Default.Dashboard),
-        NavTab(AppRoutes.ROUTE_TASKS, "Tasks", Icons.AutoMirrored.Filled.Assignment),
-        NavTab(AppRoutes.ROUTE_SETTINGS, "Profile", Icons.Default.Settings),
+        NavTab(AppRoutes.ROUTE_HOME, "Home", Icons.Rounded.Home),
+        NavTab(AppRoutes.ROUTE_TASKS, "Tasks", Icons.AutoMirrored.Rounded.Assignment),
+        NavTab(AppRoutes.ROUTE_SETTINGS, "Settings", Icons.Rounded.Settings),
       )
     }
   }
@@ -332,6 +358,9 @@ private fun AuthenticatedWorkspace(
   val showChromeBar = currentRoute != AppRoutes.ROUTE_CREATE_TASK &&
     currentRoute != AppRoutes.ROUTE_VOICE_CONFIRM &&
     currentRoute != AppRoutes.ROUTE_ROUTING_RULES &&
+    currentRoute != AppRoutes.ROUTE_HIERARCHY &&
+    currentRoute != AppRoutes.ROUTE_ONBOARDING_WIZARD &&
+    currentRoute != AppRoutes.ROUTE_PLATFORM_ADMIN &&
     !currentRoute.startsWith("task_detail/")
 
   val waitingForWorkspace = profile == null ||
@@ -402,6 +431,17 @@ private fun AuthenticatedWorkspace(
     return
   }
 
+  val alertCount = remember(tasks, assignments, effectiveRole, currentUserId) {
+    if (effectiveRole == UserRole.EMPLOYEE) {
+      assignments.count {
+        it.employeeId == currentUserId &&
+          (it.isOverdue() || it.statusEnum == TaskStatus.ASSIGNED)
+      }
+    } else {
+      tasks.count { it.isOverdue() }
+    }
+  }
+
   BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     val useNavRail = maxWidth >= 720.dp
 
@@ -409,6 +449,7 @@ private fun AuthenticatedWorkspace(
       if (useNavRail && showChromeBar) {
         NavigationRail(
           containerColor = MaterialTheme.colorScheme.surface,
+          contentColor = MaterialTheme.colorScheme.onSurface,
         ) {
           navTabs.forEach { tab ->
             NavigationRailItem(
@@ -422,6 +463,13 @@ private fun AuthenticatedWorkspace(
               },
               icon = { Icon(tab.icon, contentDescription = tab.label) },
               label = { Text(tab.label) },
+              colors = NavigationRailItemDefaults.colors(
+                selectedIconColor = CorporateBlue,
+                selectedTextColor = CorporateBlue,
+                indicatorColor = CorporateBlueContainer,
+                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+              ),
               modifier = Modifier.testTag("nav_rail_${tab.route}"),
             )
           }
@@ -435,81 +483,150 @@ private fun AuthenticatedWorkspace(
           if (showChromeBar) {
             val activeOrgLabel = activeOrganization?.name?.ifBlank { activeOrganizationId }
               ?: activeOrganizationId.ifBlank { "Workspace" }
-            TopAppBar(
-              title = {
-                Column(
-                  modifier = Modifier
-                    .clickable { showOrgSwitcherDialog = true }
-                    .padding(vertical = 4.dp)
-                    .testTag("topbar_org_switcher"),
-                ) {
-                  Text(
-                    text = "Task Manager",
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                  Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                      imageVector = Icons.Default.Apartment,
-                      contentDescription = "Active organization",
-                      tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                      modifier = Modifier.size(13.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
+            val canSwitchOrg = organizations.size > 1 || activeTenantRole.isOrgAdmin
+            Column {
+              TopAppBar(
+                title = {
+                  Column(
+                    modifier = Modifier
+                      .let { m ->
+                        if (canSwitchOrg) m.clickable { showOrgSwitcherDialog = true } else m
+                      }
+                      .padding(vertical = 2.dp)
+                      .testTag("topbar_org_switcher"),
+                  ) {
                     Text(
-                      text = activeOrgLabel,
-                      style = MaterialTheme.typography.labelSmall,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      text = "Task Manager",
+                      style = MaterialTheme.typography.titleMedium,
+                      fontWeight = FontWeight.Bold,
+                      color = MaterialTheme.colorScheme.onSurface,
                       maxLines = 1,
                       overflow = TextOverflow.Ellipsis,
                     )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                      Icon(
+                        imageVector = Icons.Default.Apartment,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(12.dp),
+                      )
+                      Spacer(Modifier.width(4.dp))
+                      Text(
+                        text = activeOrgLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                      if (canSwitchOrg) {
+                        Icon(
+                          imageVector = Icons.Default.ArrowDropDown,
+                          contentDescription = "Switch organization",
+                          tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                          modifier = Modifier.size(15.dp),
+                        )
+                      }
+                    }
+                  }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                  containerColor = MaterialTheme.colorScheme.surface,
+                  titleContentColor = MaterialTheme.colorScheme.onSurface,
+                ),
+                actions = {
+                  IconButton(
+                    onClick = {
+                      tasksInitialFilter = if (alertCount > 0) "OVERDUE" else "ALL"
+                      navController.navigate(AppRoutes.ROUTE_TASKS) {
+                        popUpTo(AppRoutes.ROUTE_HOME) { saveState = true }
+                        launchSingleTop = true
+                      }
+                    },
+                    modifier = Modifier.testTag("topbar_notifications_button"),
+                  ) {
+                    if (alertCount > 0) {
+                      BadgedBox(
+                        badge = {
+                          Badge(
+                            containerColor = StatusOverdue,
+                            contentColor = Color.White,
+                          ) {
+                            Text(if (alertCount > 99) "99+" else alertCount.toString())
+                          }
+                        },
+                      ) {
+                        Icon(
+                          imageVector = Icons.Outlined.Notifications,
+                          contentDescription = "Overdue & alerts",
+                          tint = MaterialTheme.colorScheme.onSurface,
+                        )
+                      }
+                    } else {
+                      Icon(
+                        imageVector = Icons.Outlined.Notifications,
+                        contentDescription = "Notifications",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                      )
+                    }
+                  }
+                  IconButton(
+                    onClick = {
+                      navController.navigate(AppRoutes.ROUTE_SETTINGS) {
+                        popUpTo(AppRoutes.ROUTE_HOME) { saveState = true }
+                        launchSingleTop = true
+                      }
+                    },
+                    modifier = Modifier.testTag("topbar_profile_button"),
+                  ) {
                     Icon(
-                      imageVector = Icons.Default.ArrowDropDown,
-                      contentDescription = "Switch organization",
-                      tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                      modifier = Modifier.size(16.dp),
+                      imageVector = Icons.Outlined.Person,
+                      contentDescription = "Profile & Settings",
+                      tint = MaterialTheme.colorScheme.onSurface,
                     )
                   }
-                }
-              },
-              colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = MaterialTheme.colorScheme.surface,
-                titleContentColor = MaterialTheme.colorScheme.primary,
-              ),
-              actions = {
-                SyncStatusPill(
-                  syncStatus = syncStatus,
-                  modifier = Modifier.padding(end = 4.dp),
-                )
-                if (effectiveRole == UserRole.ADMIN) {
-                  IconButton(onClick = { navController.navigate(AppRoutes.ROUTE_TEAMS) }) {
-                    Icon(Icons.Default.Groups, contentDescription = "Teams Management")
-                  }
-                }
-              },
-            )
+                },
+              )
+              HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+            }
           }
         },
         bottomBar = {
           if (!useNavRail && showChromeBar) {
-            NavigationBar(
-              containerColor = MaterialTheme.colorScheme.surface,
-            ) {
-              navTabs.forEach { tab ->
-                NavigationBarItem(
-                  selected = currentRoute == tab.route,
-                  onClick = {
-                    navController.navigate(tab.route) {
-                      popUpTo(AppRoutes.ROUTE_HOME) { saveState = true }
-                      launchSingleTop = true
-                      restoreState = true
-                    }
-                  },
-                  icon = { Icon(tab.icon, contentDescription = tab.label) },
-                  label = { Text(tab.label) },
-                  modifier = Modifier.testTag("nav_bar_${tab.route}"),
-                )
+            Column {
+              HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+              NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                tonalElevation = 0.dp,
+              ) {
+                navTabs.forEach { tab ->
+                  NavigationBarItem(
+                    selected = currentRoute == tab.route,
+                    onClick = {
+                      navController.navigate(tab.route) {
+                        popUpTo(AppRoutes.ROUTE_HOME) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                      }
+                    },
+                    icon = { Icon(tab.icon, contentDescription = tab.label) },
+                    label = {
+                      Text(
+                        text = tab.label,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    },
+                    colors = NavigationBarItemDefaults.colors(
+                      selectedIconColor = CorporateBlue,
+                      selectedTextColor = CorporateBlue,
+                      indicatorColor = CorporateBlueContainer,
+                      unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                      unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    ),
+                    modifier = Modifier.testTag("nav_bar_${tab.route}"),
+                  )
+                }
               }
             }
           }
@@ -525,7 +642,6 @@ private fun AuthenticatedWorkspace(
             )
           }
 
-          // Surface any stream error cleanly without crashing
           val firstStreamError = listOfNotNull(
             (tasksState as? UiState.Error)?.message,
             (assignmentsState as? UiState.Error)?.message,
@@ -543,68 +659,110 @@ private fun AuthenticatedWorkspace(
           ) {
             composable(AppRoutes.ROUTE_HOME) {
               if (effectiveRole == UserRole.EMPLOYEE) {
-                val empMetrics = remember(assignments, currentUserId) {
-                  viewModel.computeEmployeeMetrics(assignments)
-                }
                 EmployeeDashboardScreen(
                   profile = activeProfile,
-                  metrics = empMetrics,
                   assignments = assignments,
                   currentUserId = currentUserId,
                   onOpenTaskDetail = { taskId ->
                     navController.navigate(AppRoutes.taskDetail(taskId))
                   },
-                  organizationName = activeOrganization?.name.orEmpty(),
-                )
-              } else {
-                val adminMetrics = remember(users, teams, tasks, assignments) {
-                  viewModel.computeAdminMetrics(users, teams, tasks, assignments)
-                }
-                AdminDashboardScreen(
-                  profile = activeProfile,
-                  effectiveRole = effectiveRole,
-                  metrics = adminMetrics,
-                  tasks = tasks,
-                  assignments = assignments,
-                  users = users,
-                  teams = teams,
-                  onCreateTask = { navController.navigate(AppRoutes.ROUTE_CREATE_TASK) },
-                  onOpenTaskDetail = { taskId ->
-                    navController.navigate(AppRoutes.taskDetail(taskId))
-                  },
-                  onOpenEmployees = { navController.navigate(AppRoutes.ROUTE_EMPLOYEES) },
-                  onOpenTeams = { navController.navigate(AppRoutes.ROUTE_TEAMS) },
-                  onOpenReports = { navController.navigate(AppRoutes.ROUTE_REPORTS) },
-                  onOpenWhatsappSettings = { navController.navigate(AppRoutes.ROUTE_SETTINGS) },
                   onOpenTasksFiltered = { filterKey ->
                     tasksInitialFilter = filterKey
                     navController.navigate(AppRoutes.ROUTE_TASKS)
                   },
-                  whatsappConfig = waConfig,
                   isBusy = isBusy,
-                  voiceProcessingError = voiceProcessingError,
-                  onProcessVoiceInput = { file, transcriptOverride, langCode ->
-                    viewModel.processVoiceInput(file, transcriptOverride, langCode) {
-                      navController.navigate(AppRoutes.ROUTE_VOICE_CONFIRM)
-                    }
+                  onQuickUpdateAssignment = { a, status ->
+                    viewModel.updateAssignmentProgress(a, status, a.employeeRemarks, a.evidenceLinks, 1)
                   },
-                  onClearVoiceError = viewModel::clearVoiceProcessingError,
-                  onOpenRoutingRules = { navController.navigate(AppRoutes.ROUTE_ROUTING_RULES) },
+                )
+              } else {
+                AdminDashboardScreen(
+                  profile = activeProfile,
+                  effectiveRole = effectiveRole,
+                  tasks = filteredTasks,
+                  onCreateTask = { navController.navigate(AppRoutes.ROUTE_CREATE_TASK) },
+                  onOpenTaskDetail = { taskId ->
+                    navController.navigate(AppRoutes.taskDetail(taskId))
+                  },
+                  onOpenTasksFiltered = { filterKey ->
+                    tasksInitialFilter = filterKey
+                    navController.navigate(AppRoutes.ROUTE_TASKS)
+                  },
                   organizationName = activeOrganization?.name.orEmpty(),
                   tenantRole = activeTenantRole,
+                  orgUnits = orgUnits,
+                  selectedUnitId = selectedHierarchyUnitId,
+                  onSelectUnitId = viewModel::setSelectedHierarchyUnit,
                 )
               }
             }
 
             composable(AppRoutes.ROUTE_TASKS) {
               TasksScreen(
-                tasks = tasks,
+                tasks = filteredTasks,
                 departments = departments,
                 effectiveRole = effectiveRole,
                 initialFilterKey = tasksInitialFilter,
                 onCreateTask = { navController.navigate(AppRoutes.ROUTE_CREATE_TASK) },
                 onOpenTaskDetail = { taskId ->
                   navController.navigate(AppRoutes.taskDetail(taskId))
+                },
+                orgUnits = orgUnits,
+                selectedUnitId = selectedHierarchyUnitId,
+                onSelectUnitId = viewModel::setSelectedHierarchyUnit,
+              )
+            }
+
+            composable(AppRoutes.ROUTE_PEOPLE) {
+              PeopleHubScreen(
+                users = users,
+                teams = teams,
+                departments = departments,
+                departmentRecords = departmentRecords,
+                orgUnits = orgUnits,
+                effectiveRole = effectiveRole,
+                activeTenantRole = activeTenantRole,
+                isBusy = isBusy,
+                onSaveEmployeeEnterprise = { existingId, name, email, mobile, wa, dept, role, mgrId, mgrName, active, teamIds, empCode, desig, skills, avail, lang, consent, tRole, unit, extraDepts, opLoc, onDone ->
+                  viewModel.saveEmployee(
+                    existingId = existingId,
+                    name = name,
+                    email = email,
+                    mobileRaw = mobile,
+                    whatsappRaw = wa,
+                    department = dept,
+                    role = role,
+                    reportingManagerId = mgrId,
+                    reportingManagerName = mgrName,
+                    active = active,
+                    teamIds = teamIds,
+                    onSuccess = onDone,
+                    employeeCode = empCode,
+                    designation = desig,
+                    skills = skills,
+                    availabilityStatus = avail,
+                    preferredLanguage = lang,
+                    whatsappNotificationConsent = consent,
+                    tenantRoleOverride = tRole,
+                    primaryUnit = unit,
+                    additionalDepartmentIds = extraDepts,
+                    operationalLocation = opLoc,
+                  )
+                },
+                onToggleActive = { uid, active -> viewModel.toggleEmployeeActive(uid, active) },
+                onAddDepartmentEnterprise = { newDept, code, unitId, unitName, onDone ->
+                  viewModel.addDepartment(departments, newDept, onDone, code, unitId, unitName)
+                },
+                onTransferEmployeeUnit = { emp, newUnit, newDept, newMgr, onDone ->
+                  viewModel.transferEmployeeUnit(emp, newUnit, newDept, newMgr, onDone)
+                },
+                onBulkImport = { rows, autoCreate ->
+                  viewModel.bulkImportEmployees(rows, autoCreate)
+                },
+                bulkImportResult = bulkImportResult,
+                onClearBulkImportResult = viewModel::clearBulkImportResult,
+                onSaveTeam = { existingId, name, dept, leader, members, onDone ->
+                  viewModel.saveTeam(existingId, name, dept, leader, members, onDone)
                 },
               )
             }
@@ -639,6 +797,45 @@ private fun AuthenticatedWorkspace(
                 },
                 onToggleActive = { uid, active -> viewModel.toggleEmployeeActive(uid, active) },
                 onAddDepartment = { newDept, onDone -> viewModel.addDepartment(departments, newDept, onDone) },
+                orgUnits = orgUnits,
+                activeTenantRole = activeTenantRole,
+                onSaveEmployeeEnterprise = { existingId, name, email, mobile, wa, dept, role, mgrId, mgrName, active, teamIds, empCode, desig, skills, avail, lang, consent, tRole, unit, extraDepts, opLoc, onDone ->
+                  viewModel.saveEmployee(
+                    existingId = existingId,
+                    name = name,
+                    email = email,
+                    mobileRaw = mobile,
+                    whatsappRaw = wa,
+                    department = dept,
+                    role = role,
+                    reportingManagerId = mgrId,
+                    reportingManagerName = mgrName,
+                    active = active,
+                    teamIds = teamIds,
+                    onSuccess = onDone,
+                    employeeCode = empCode,
+                    designation = desig,
+                    skills = skills,
+                    availabilityStatus = avail,
+                    preferredLanguage = lang,
+                    whatsappNotificationConsent = consent,
+                    tenantRoleOverride = tRole,
+                    primaryUnit = unit,
+                    additionalDepartmentIds = extraDepts,
+                    operationalLocation = opLoc,
+                  )
+                },
+                onTransferEmployeeUnit = { emp, newUnit, newDept, newMgr, onDone ->
+                  viewModel.transferEmployeeUnit(emp, newUnit, newDept, newMgr, onDone)
+                },
+                onBulkImport = { rows, autoCreate ->
+                  viewModel.bulkImportEmployees(rows, autoCreate)
+                },
+                bulkImportResult = bulkImportResult,
+                onClearBulkImportResult = viewModel::clearBulkImportResult,
+                onAddDepartmentEnterprise = { newDept, code, unitId, unitName, onDone ->
+                  viewModel.addDepartment(departments, newDept, onDone, code, unitId, unitName)
+                },
               )
             }
 
@@ -657,7 +854,7 @@ private fun AuthenticatedWorkspace(
 
             composable(AppRoutes.ROUTE_REPORTS) {
               ReportsScreen(
-                users = users,
+                users = filteredUsers,
                 teams = teams,
                 assignments = assignments,
                 computeEmployeePerformance = viewModel::computeEmployeePerformance,
@@ -666,6 +863,13 @@ private fun AuthenticatedWorkspace(
                 onOpenTaskDetail = { taskId ->
                   navController.navigate(AppRoutes.taskDetail(taskId))
                 },
+                tasks = filteredTasks,
+                organizationName = activeOrganization?.name.orEmpty().ifBlank { "Organisation" },
+                operationalReport = operationalReportState,
+                orgUnits = orgUnits,
+                selectedUnitId = selectedHierarchyUnitId,
+                onSelectUnitId = viewModel::setSelectedHierarchyUnit,
+                onRefreshReport = viewModel::refreshOperationalReport,
               )
             }
 
@@ -702,6 +906,14 @@ private fun AuthenticatedWorkspace(
                 onOpenInviteMember = { showInviteDialog = true },
                 onRunFirestoreDiagnostics = { viewModel.runFirestoreDiagnostics(dbId) },
                 onMigrateLegacyData = viewModel::migrateLegacyData,
+                darkModeEnabled = darkModeEnabled,
+                onToggleDarkMode = viewModel::setDarkModeEnabled,
+                onOpenPeople = { navController.navigate(AppRoutes.ROUTE_PEOPLE) },
+                onOpenHierarchy = { navController.navigate(AppRoutes.ROUTE_HIERARCHY) },
+                onOpenOnboardingWizard = { navController.navigate(AppRoutes.ROUTE_ONBOARDING_WIZARD) },
+                onOpenRoutingRules = { navController.navigate(AppRoutes.ROUTE_ROUTING_RULES) },
+                onOpenPlatformAdmin = { navController.navigate(AppRoutes.ROUTE_PLATFORM_ADMIN) },
+                employeeCount = users.count { it.active },
               )
             }
 
@@ -798,11 +1010,103 @@ private fun AuthenticatedWorkspace(
                     assignees = assignees,
                     team = team,
                     attachmentLinks = attachments,
-                    onSuccess = { navController.popBackStack() },
                   )
                 },
-                onNavigateBack = { navController.popBackStack() },
+                onNavigateBack = {
+                  viewModel.clearTaskCreationOutcome()
+                  navController.popBackStack()
+                },
                 whatsappConfig = waConfig,
+                orgUnits = orgUnits,
+                departmentRecords = departmentRecords,
+                onAddDepartment = { name, code, unitId, unitName, done ->
+                  viewModel.addDepartment(departments, name, done, code, unitId, unitName)
+                },
+                onCreateTaskEnterprise = { title, desc, instr, dept, prio, deadline, assignees, team, attachments, unit, startMs, durationMins ->
+                  viewModel.createTask(
+                    title = title,
+                    description = desc,
+                    additionalInstructions = instr,
+                    department = dept,
+                    priority = prio,
+                    deadlineAtMillis = deadline,
+                    assignees = assignees,
+                    team = team,
+                    attachmentLinks = attachments,
+                    selectedUnit = unit,
+                    scheduledStartAtMillis = startMs,
+                    estimatedDurationMinutes = durationMins,
+                  )
+                },
+                onProcessVoiceToDraft = { file, lang, onExtracted, onErr ->
+                  viewModel.processVoiceToTaskDraft(file, lang, onExtracted, onErr)
+                },
+                taskCreationOutcome = lastTaskCreationOutcome,
+                onClearOutcome = viewModel::clearTaskCreationOutcome,
+              )
+            }
+
+            composable(AppRoutes.ROUTE_HIERARCHY) {
+              OrgHierarchyScreen(
+                organization = activeOrganization,
+                orgUnits = orgUnits,
+                users = users,
+                templates = hierarchyTemplates,
+                effectiveRole = effectiveRole,
+                isBusy = isBusy,
+                onNavigateBack = { navController.popBackStack() },
+                onLoadTemplates = viewModel::loadHierarchyTemplates,
+                onApplyTemplate = { tplId -> viewModel.applyHierarchyTemplate(tplId) },
+                onCreateOrgUnit = { parentId, parentName, unitType, unitName, unitCode, headUserId, done ->
+                  viewModel.createOrgUnit(parentId, parentName, unitType, unitName, unitCode, headUserId, done)
+                },
+                onSaveHierarchyLevels = { levels -> viewModel.saveHierarchyLevels(levels) },
+              )
+            }
+
+            composable(AppRoutes.ROUTE_ONBOARDING_WIZARD) {
+              OnboardingWizardScreen(
+                organization = activeOrganization,
+                orgUnits = orgUnits,
+                departments = departments,
+                whatsappConfig = waConfig,
+                integrationSettings = integrationSettings,
+                isBusy = isBusy,
+                onSaveOnboarding = { progress, orgType, logoUrl, name, done ->
+                  viewModel.saveOnboardingProgress(progress, orgType, logoUrl, name, done)
+                },
+                onApplyHierarchyTemplate = { tplId -> viewModel.applyHierarchyTemplate(tplId) },
+                onSaveAutomationSettings = viewModel::saveAutomationSettings,
+                onOpenHierarchy = { navController.navigate(AppRoutes.ROUTE_HIERARCHY) },
+                onOpenEmployees = { navController.navigate(AppRoutes.ROUTE_PEOPLE) },
+                onOpenInviteMember = { showInviteDialog = true },
+                onOpenWhatsappSettings = { navController.navigate(AppRoutes.ROUTE_SETTINGS) },
+                onNavigateBack = { navController.popBackStack() },
+              )
+            }
+
+            composable(AppRoutes.ROUTE_PLATFORM_ADMIN) {
+              PlatformAdminScreen(
+                organizations = platformOrganizations,
+                isBusy = isBusy,
+                onNavigateBack = { navController.popBackStack() },
+                onRefreshOrganizations = viewModel::loadPlatformOrganizations,
+                onCreateOrganization = { name, orgType, templateId, logoUrl, adminEmail, adminName, planTier, maxEmp, waEn, voiceEn, done ->
+                  viewModel.createPlatformOrganization(
+                    organizationName = name,
+                    orgType = orgType,
+                    hierarchyTemplate = templateId,
+                    logoUrl = logoUrl,
+                    initialAdminEmail = adminEmail,
+                    initialAdminName = adminName,
+                    planTier = planTier,
+                    maxEmployees = maxEmp,
+                    whatsappEnabled = waEn,
+                    voiceAiEnabled = voiceEn,
+                    onSuccess = done,
+                  )
+                },
+                onUpdateOrganization = viewModel::updatePlatformOrganization,
               )
             }
 

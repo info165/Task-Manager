@@ -30,7 +30,10 @@ enum class TenantRole(val label: String) {
   PLATFORM_SUPER_ADMIN("Platform Super Admin"),
   ORGANIZATION_OWNER("Organization Owner"),
   ORGANIZATION_ADMIN("Organization Admin"),
+  ZONE_ADMIN("Zone Admin"),
+  DIVISION_ADMIN("Division Admin"),
   DEPARTMENT_HEAD("Department Head"),
+  UNIT_IN_CHARGE("Unit In-Charge"),
   MANAGER("Manager"),
   EMPLOYEE("Employee");
 
@@ -39,12 +42,17 @@ enum class TenantRole(val label: String) {
       this == ORGANIZATION_OWNER ||
       this == ORGANIZATION_ADMIN
 
+  val isBranchAdmin: Boolean
+    get() = this == ZONE_ADMIN ||
+      this == DIVISION_ADMIN ||
+      this == UNIT_IN_CHARGE
+
   val isManagerOrAbove: Boolean
-    get() = isOrgAdmin || this == DEPARTMENT_HEAD || this == MANAGER
+    get() = isOrgAdmin || isBranchAdmin || this == DEPARTMENT_HEAD || this == MANAGER
 
   fun toLegacyRole(): UserRole = when (this) {
     PLATFORM_SUPER_ADMIN, ORGANIZATION_OWNER, ORGANIZATION_ADMIN -> UserRole.ADMIN
-    DEPARTMENT_HEAD, MANAGER -> UserRole.MANAGER
+    ZONE_ADMIN, DIVISION_ADMIN, DEPARTMENT_HEAD, UNIT_IN_CHARGE, MANAGER -> UserRole.MANAGER
     EMPLOYEE -> UserRole.EMPLOYEE
   }
 
@@ -56,6 +64,99 @@ enum class TenantRole(val label: String) {
     }
   }
 }
+
+enum class OrgType(val label: String) {
+  CORPORATE("Corporate Enterprise"),
+  RAILWAY_GOVERNMENT("Railway / Government"),
+  MANUFACTURING("Manufacturing / Plant"),
+  EDUCATION("Education Group"),
+  SERVICES("Services & Field Ops"),
+  CUSTOM("Custom Organisation");
+
+  companion object {
+    fun fromRaw(raw: String?): OrgType =
+      entries.firstOrNull { it.name == raw?.trim()?.uppercase(Locale.US) } ?: CORPORATE
+  }
+}
+
+enum class OrgUnitType(val label: String) {
+  HEADQUARTERS("Headquarters"),
+  ZONE("Zone"),
+  REGION("Region"),
+  DIVISION("Division"),
+  BRANCH("Branch"),
+  DEPARTMENT("Department"),
+  STATION("Station"),
+  PLANT("Plant"),
+  CAMPUS("Campus"),
+  WORKSHOP("Workshop"),
+  DEPOT("Depot"),
+  OPERATIONAL_UNIT("Operational Unit"),
+  TEAM("Team"),
+  SECTION("Section"),
+  CUSTOM("Custom Unit");
+
+  companion object {
+    fun fromRaw(raw: String?): OrgUnitType =
+      entries.firstOrNull { it.name == raw?.trim()?.uppercase(Locale.US) } ?: OPERATIONAL_UNIT
+  }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class HierarchyLevelConfig(
+  val levelId: String = "",
+  val unitType: String = OrgUnitType.OPERATIONAL_UNIT.name,
+  val label: String = "",
+  val order: Int = 0,
+  val active: Boolean = true,
+) {
+  val unitTypeEnum: OrgUnitType get() = OrgUnitType.fromRaw(unitType)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class OnboardingProgress(
+  val currentStep: Int = 1,
+  val completedSteps: List<Int> = emptyList(),
+  val skippedSteps: List<Int> = emptyList(),
+  val isCompleted: Boolean = false,
+  val updatedAtIso: String = "",
+)
+
+@Keep
+@IgnoreExtraProperties
+data class OrgUnit(
+  @DocumentId val id: String = "",
+  val unitId: String = "",
+  val organizationId: String = "",
+  val parentUnitId: String = "",
+  val parentUnitName: String = "",
+  val unitType: String = OrgUnitType.OPERATIONAL_UNIT.name,
+  val unitName: String = "",
+  val unitCode: String = "",
+  val unitPath: String = "",
+  val unitHierarchyIds: List<String> = emptyList(),
+  val hierarchyDepth: Int = 0,
+  val hierarchyOrder: Int = 0,
+  val headUserId: String = "",
+  val active: Boolean = true,
+  val createdBy: String = "",
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+  val unitTypeEnum: OrgUnitType get() = OrgUnitType.fromRaw(unitType)
+}
+
+data class HierarchyTemplateSummary(
+  val templateId: String = "",
+  val name: String = "",
+  val orgType: String = OrgType.CORPORATE.name,
+  val description: String = "",
+  val levels: List<HierarchyLevelConfig> = emptyList(),
+  val departments: List<String> = emptyList(),
+  val unitCount: Int = 0,
+)
 
 enum class SyncStatus(val label: String) {
   IDLE("Ready"),
@@ -94,7 +195,7 @@ enum class SpeechLanguageOption(
 
 enum class TaskPriority(val label: String, val sortOrder: Int) {
   LOW("Low", 1),
-  MEDIUM("Medium", 2),
+  MEDIUM("Normal", 2),
   HIGH("High", 3),
   CRITICAL("Critical", 4);
 
@@ -103,6 +204,15 @@ enum class TaskPriority(val label: String, val sortOrder: Int) {
       entries.firstOrNull { it.name == raw?.uppercase(Locale.US) } ?: MEDIUM
   }
 }
+
+data class TaskCreationOutcome(
+  val taskCode: String,
+  val taskTitle: String,
+  val assigneeSummary: String,
+  val whatsappSent: Boolean,
+  val whatsappStatusLabel: String,
+  val whatsappDetails: String,
+)
 
 enum class TaskStatus(val label: String) {
   ASSIGNED("Assigned"),
@@ -140,15 +250,25 @@ data class Organization(
   val organizationId: String = "",
   val name: String = "",
   val slug: String = "",
+  val orgType: String = OrgType.CORPORATE.name,
+  val logoUrl: String = "",
+  val hierarchyTemplate: String = "",
+  val hierarchyLevels: List<HierarchyLevelConfig> = emptyList(),
+  val onboardingProgress: OnboardingProgress = OnboardingProgress(),
   val planTier: String = "FREE",
   val status: String = "ACTIVE",
+  val maxEmployees: Int = 250,
+  val whatsappEnabled: Boolean = true,
+  val voiceAiEnabled: Boolean = true,
   val ownerUserId: String = "",
   val bootstrapped: Boolean = false,
   val defaultDepartments: List<String> = emptyList(),
   val createdBy: String = "",
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null,
-)
+) {
+  val orgTypeEnum: OrgType get() = OrgType.fromRaw(orgType)
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -163,6 +283,11 @@ data class OrganizationMembership(
   val role: String = TenantRole.EMPLOYEE.name,
   val departmentId: String = "",
   val department: String = "",
+  val departmentIds: List<String> = emptyList(),
+  val primaryUnitId: String = "",
+  val primaryUnitName: String = "",
+  val unitPath: String = "",
+  val authorizedUnitIds: List<String> = emptyList(),
   val reportingManagerId: String = "",
   val reportingManagerName: String = "",
   val managerUids: List<String> = emptyList(),
@@ -174,6 +299,9 @@ data class OrganizationMembership(
   @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
   val tenantRoleEnum: TenantRole get() = TenantRole.fromRaw(role)
+
+  fun resolvedAuthorizedUnitIds(): List<String> =
+    (listOf(primaryUnitId) + authorizedUnitIds).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 }
 
 @Keep
@@ -189,6 +317,8 @@ data class OrganizationInvitation(
   val role: String = TenantRole.EMPLOYEE.name,
   val departmentId: String = "",
   val department: String = "",
+  val primaryUnitId: String = "",
+  val primaryUnitName: String = "",
   val status: String = "PENDING",
   val invitedBy: String = "",
   val invitedByName: String = "",
@@ -206,6 +336,9 @@ data class DepartmentRecord(
   val departmentId: String = "",
   val organizationId: String = "",
   val name: String = "",
+  val departmentCode: String = "",
+  val unitId: String = "",
+  val unitName: String = "",
   val description: String = "",
   val headUserId: String = "",
   val active: Boolean = true,
@@ -252,6 +385,13 @@ data class UserProfile(
   val isPlatformSuperAdmin: Boolean = false,
   val departmentId: String = "",
   val department: String = "",
+  val departmentIds: List<String> = emptyList(),
+  val primaryUnitId: String = "",
+  val primaryUnitName: String = "",
+  val unitPath: String = "",
+  val unitIds: List<String> = emptyList(),
+  val unitHierarchyIds: List<String> = emptyList(),
+  val operationalLocation: String = "",
   val designation: String = "",
   val skills: List<String> = emptyList(),
   val role: String = UserRole.EMPLOYEE.name,
@@ -285,6 +425,8 @@ data class Team(
   val organizationId: String = "",
   val name: String = "",
   val department: String = "",
+  val unitId: String = "",
+  val unitName: String = "",
   val leaderId: String = "",
   val leaderName: String = "",
   val memberIds: List<String> = emptyList(),
@@ -308,12 +450,18 @@ data class TaskItem(
   val requiredDesignation: String = "",
   val requiredSkills: List<String> = emptyList(),
   val location: String = "",
+  val unitId: String = "",
+  val unitName: String = "",
+  val unitPath: String = "",
+  val unitHierarchyIds: List<String> = emptyList(),
+  val departmentId: String = "",
   val completionEvidenceRequired: Boolean = false,
   val createdViaVoice: Boolean = false,
   val voiceDraftId: String = "",
   val transcript: String = "",
   val createdBy: String = "",
   val createdByName: String = "",
+  val reportingManagerId: String = "",
   val assignedEmployeeIds: List<String> = emptyList(),
   val assignedEmployeeNames: List<String> = emptyList(),
   val teamId: String = "",
@@ -321,7 +469,9 @@ data class TaskItem(
   val department: String = "",
   val priority: String = TaskPriority.MEDIUM.name,
   val status: String = TaskStatus.ASSIGNED.name,
+  val scheduledStartAt: Timestamp? = null,
   val deadlineAt: Timestamp? = null,
+  val estimatedDurationMinutes: Int = 0,
   val completedAt: Timestamp? = null,
   val completionRemarks: String = "",
   val attachmentLinks: List<String> = emptyList(),
@@ -340,6 +490,11 @@ data class TaskItem(
       statusEnum != TaskStatus.COMPLETION_SUBMITTED &&
       deadline < nowMillis
   }
+
+  fun isDueToday(): Boolean {
+    if (statusEnum.isTerminal || statusEnum == TaskStatus.COMPLETION_SUBMITTED) return false
+    return DateFormatUtils.isToday(deadlineAt) && !isOverdue()
+  }
 }
 
 @Keep
@@ -351,6 +506,9 @@ data class TaskAssignment(
   val taskCode: String = "",
   val taskTitle: String = "",
   val department: String = "",
+  val unitId: String = "",
+  val unitName: String = "",
+  val unitHierarchyIds: List<String> = emptyList(),
   val priority: String = TaskPriority.MEDIUM.name,
   val employeeId: String = "",
   val employeeName: String = "",
@@ -364,7 +522,9 @@ data class TaskAssignment(
   val lastOutgoingMessageId: String = "",
   val evidenceLinks: List<String> = emptyList(),
   val viewerUids: List<String> = emptyList(),
+  val scheduledStartAt: Timestamp? = null,
   val deadlineAt: Timestamp? = null,
+  val estimatedDurationMinutes: Int = 0,
   val acceptedAt: Timestamp? = null,
   val submittedAt: Timestamp? = null,
   val completedAt: Timestamp? = null,
@@ -383,6 +543,161 @@ data class TaskAssignment(
       statusEnum != TaskStatus.COMPLETION_SUBMITTED &&
       deadline < nowMillis
   }
+
+  fun isDueToday(): Boolean {
+    if (statusEnum.isTerminal || statusEnum == TaskStatus.COMPLETION_SUBMITTED) return false
+    return DateFormatUtils.isToday(deadlineAt) && !isOverdue()
+  }
+}
+
+data class BulkEmployeeImportRow(
+  val name: String,
+  val designation: String,
+  val department: String,
+  val whatsappNumber: String,
+  val unit: String = "",
+  val division: String = "",
+  val employeeCode: String = "",
+  val reportingManager: String = "",
+  val email: String = "",
+  val requestedRole: String = "",
+)
+
+data class BulkEmployeeRowResult(
+  val rowIndex: Int,
+  val name: String,
+  val status: String,
+  val assignedRole: String = TenantRole.EMPLOYEE.name,
+  val warnings: List<String> = emptyList(),
+  val error: String = "",
+)
+
+data class BulkEmployeeImportResult(
+  val totalRows: Int = 0,
+  val importedCount: Int = 0,
+  val errorCount: Int = 0,
+  val createdDepartments: List<String> = emptyList(),
+  val createdUnits: List<String> = emptyList(),
+  val results: List<BulkEmployeeRowResult> = emptyList(),
+)
+
+data class DepartmentMetricBreakdown(
+  val department: String,
+  val total: Int = 0,
+  val completed: Int = 0,
+  val overdue: Int = 0,
+)
+
+data class UnitMetricBreakdown(
+  val unitId: String,
+  val unitName: String,
+  val total: Int = 0,
+  val completed: Int = 0,
+  val overdue: Int = 0,
+)
+
+data class EmployeeMetricBreakdown(
+  val employeeId: String,
+  val name: String,
+  val total: Int = 0,
+  val completed: Int = 0,
+  val overdue: Int = 0,
+)
+
+data class OperationalReportSummary(
+  val organizationId: String = "",
+  val employeeCount: Int = 0,
+  val totalTasks: Int = 0,
+  val assignedCount: Int = 0,
+  val acceptedCount: Int = 0,
+  val inProgressCount: Int = 0,
+  val blockedCount: Int = 0,
+  val completedCount: Int = 0,
+  val overdueCount: Int = 0,
+  val pendingApprovalCount: Int = 0,
+  val averageCompletionMinutes: Int = 0,
+  val whatsappDeliveryFailures: Int = 0,
+  val byDepartment: List<DepartmentMetricBreakdown> = emptyList(),
+  val byUnit: List<UnitMetricBreakdown> = emptyList(),
+  val byEmployee: List<EmployeeMetricBreakdown> = emptyList(),
+)
+
+data class PlatformOrganizationSummary(
+  val organizationId: String = "",
+  val name: String = "",
+  val orgType: String = OrgType.CORPORATE.name,
+  val logoUrl: String = "",
+  val hierarchyTemplate: String = "",
+  val planTier: String = "FREE",
+  val status: String = "ACTIVE",
+  val employeeCount: Int = 0,
+  val maxEmployees: Int = 250,
+  val subscriptionStatus: String = "ACTIVE",
+  val whatsappEnabled: Boolean = true,
+  val voiceAiEnabled: Boolean = true,
+  val whatsappConnectionStatus: String = "NOT_CONFIGURED",
+  val onboardingCompleted: Boolean = false,
+  val onboardingStep: Int = 1,
+)
+
+object HierarchyAccessHelper {
+  fun hasInheritedUnitAccess(
+    role: TenantRole,
+    authorizedUnitIds: List<String>,
+    targetUnitId: String?,
+    targetUnitHierarchyIds: List<String> = emptyList(),
+    targetUnitPath: String = "",
+  ): Boolean {
+    if (role.isOrgAdmin) return true
+    if (authorizedUnitIds.isEmpty()) return false
+    val targetIds = buildSet {
+      targetUnitHierarchyIds.forEach { id -> if (id.isNotBlank()) add(id.trim()) }
+      if (!targetUnitId.isNullOrBlank()) add(targetUnitId.trim())
+      if (targetUnitPath.isNotBlank()) {
+        targetUnitPath.split("/").forEach { seg -> if (seg.isNotBlank()) add(seg.trim()) }
+      }
+    }
+    if (targetIds.isEmpty()) return false
+    return authorizedUnitIds.any { it.trim() in targetIds }
+  }
+
+  fun computeAncestry(
+    unitId: String,
+    parentUnitId: String,
+    unitMap: Map<String, OrgUnit>,
+  ): Triple<String, List<String>, Int> {
+    if (parentUnitId.isBlank()) return Triple(unitId, listOf(unitId), 0)
+    val parent = unitMap[parentUnitId]
+    if (parent == null) return Triple("$parentUnitId/$unitId", listOf(parentUnitId, unitId), 1)
+    val baseIds = parent.unitHierarchyIds.ifEmpty {
+      parent.unitPath.split("/").filter { it.isNotBlank() }
+    }
+    val nextIds = (baseIds + unitId).distinct().take(20)
+    val path = "${parent.unitPath.ifBlank { parentUnitId }}/$unitId".take(500)
+    return Triple(path, nextIds, (nextIds.size - 1).coerceAtLeast(0))
+  }
+}
+
+object TaskSorting {
+  fun sortTasksOverdueFirst(
+    tasks: List<TaskItem>,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): List<TaskItem> = tasks.sortedWith(
+    compareByDescending<TaskItem> { it.isOverdue(nowMillis) }
+      .thenBy { it.statusEnum.isTerminal }
+      .thenByDescending { it.priorityEnum.sortOrder }
+      .thenBy { it.deadlineAt?.toDate()?.time ?: Long.MAX_VALUE }
+  )
+
+  fun sortAssignmentsOverdueFirst(
+    assignments: List<TaskAssignment>,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): List<TaskAssignment> = assignments.sortedWith(
+    compareByDescending<TaskAssignment> { it.isOverdue(nowMillis) }
+      .thenBy { it.statusEnum.isTerminal }
+      .thenByDescending { it.priorityEnum.sortOrder }
+      .thenBy { it.deadlineAt?.toDate()?.time ?: Long.MAX_VALUE }
+  )
 }
 
 @Keep

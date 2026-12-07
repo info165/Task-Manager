@@ -2,45 +2,82 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Corporate Blue & White Brand Palette
-val CobaltPrimary = Color(0xFF155EEF)
-val CobaltDark = Color(0xFF0040C1)
-val CobaltContainer = Color(0xFFEBF2FF)
-val OnCobaltContainer = Color(0xFF0A2E7A)
+// Clean Modern Corporate Light-First Palette
+val CorporateBlue = Color(0xFF1D4ED8)
+val CorporateBlueDark = Color(0xFF1E40AF)
+val CorporateBlueContainer = Color(0xFFEFF6FF)
+val OnCorporateBlueContainer = Color(0xFF1E3A8A)
 
-val SkySecondary = Color(0xFF2E90FA)
+val NavyDarkNav = Color(0xFF142A4B)
+val NavyNavSelected = Color(0xFF1E3A5F)
+val NavyNavText = Color(0xFFE2E8F0)
+
+val CobaltPrimary = CorporateBlue
+val CobaltDark = CorporateBlueDark
+val CobaltContainer = CorporateBlueContainer
+val OnCobaltContainer = OnCorporateBlueContainer
+
+val SkySecondary = Color(0xFF0284C7)
 val SkyContainer = Color(0xFFE0F2FE)
-val OnSkyContainer = Color(0xFF074675)
+val OnSkyContainer = Color(0xFF0C4A6E)
 
-val SlateTertiary = Color(0xFF475467)
-val SlateContainer = Color(0xFFF2F4F7)
+val SlateTertiary = Color(0xFF64748B)
+val SlateContainer = Color(0xFFF1F5F9)
 
-// Crisp White & Ice-Blue Surfaces
-val SurfaceCanvas = Color(0xFFF6F8FC)
+// Light Mode Surfaces & Typography (Section 8)
+val SurfaceCanvas = Color(0xFFF7F9FC)
 val SurfaceWhite = Color(0xFFFFFFFF)
-val SurfaceSubtle = Color(0xFFF0F4FA)
-val OutlineBorder = Color(0xFFD0D5DD)
-val OutlineSubtle = Color(0xFFE4E7EC)
+val SurfaceSubtle = Color(0xFFF1F5F9)
+val OutlineBorder = Color(0xFFCBD5E1)
+val OutlineSubtle = Color(0xFFE2E8F0)
 
-val InkPrimary = Color(0xFF101828)
-val InkSecondary = Color(0xFF475467)
-val InkMuted = Color(0xFF667085)
+val InkPrimary = Color(0xFF183153)
+val InkSecondary = Color(0xFF64748B)
+val InkMuted = Color(0xFF94A3B8)
 
-// Dark Mode Tokens
-val DarkSurfaceCanvas = Color(0xFF0B1220)
-val DarkSurfaceCard = Color(0xFF131D31)
-val DarkSurfaceElevated = Color(0xFF1B2942)
-val DarkCobaltPrimary = Color(0xFF538BFF)
-val DarkCobaltContainer = Color(0xFF15326E)
+// Dark Mode Tokens (Optional Setting)
+val DarkSurfaceCanvas = Color(0xFF0B1324)
+val DarkSurfaceCard = Color(0xFF131F36)
+val DarkSurfaceElevated = Color(0xFF1C2B47)
+val DarkCobaltPrimary = Color(0xFF60A5FA)
+val DarkCobaltContainer = Color(0xFF1E3A8A)
 
-// Semantic Status Colors
-val StatusSuccess = Color(0xFF039855)
-val StatusSuccessContainer = Color(0xFFECFDF3)
-val StatusWarning = Color(0xFFDC6803)
-val StatusWarningContainer = Color(0xFFFFFAEB)
-val StatusDanger = Color(0xFFD92D20)
-val StatusDangerContainer = Color(0xFFFEF3F2)
-val StatusInfo = Color(0xFF155EEF)
-val StatusInfoContainer = Color(0xFFEFF4FF)
-val StatusPurple = Color(0xFF6941C6)
-val StatusPurpleContainer = Color(0xFFF4F3FF)
+// Exact 7 Operational Task Status Semantic Palettes (Accessible Contrast)
+val StatusOverdue = Color(0xFFDC2626)
+val StatusOverdueText = Color(0xFF991B1B)
+val StatusOverdueContainer = Color(0xFFFEF2F2)
+val StatusOverdueBorder = Color(0xFFFCA5A5)
+
+val StatusBlocked = Color(0xFFEA580C)
+val StatusBlockedContainer = Color(0xFFFFF7ED)
+
+val StatusDueToday = Color(0xFFD97706)
+val StatusDueTodayText = Color(0xFF92400E)
+val StatusDueTodayContainer = Color(0xFFFFFBEB)
+val StatusDueTodayBorder = Color(0xFFFDE68A)
+
+val StatusAssigned = Color(0xFF2563EB)
+val StatusAssignedText = Color(0xFF1E40AF)
+val StatusAssignedContainer = Color(0xFFEFF6FF)
+val StatusAssignedBorder = Color(0xFFBFDBFE)
+
+val StatusAccepted = Color(0xFF4F46E5)
+val StatusAcceptedContainer = Color(0xFFEEF2FF)
+
+val StatusInProgress = Color(0xFF0D9488)
+val StatusInProgressContainer = Color(0xFFF0FDFA)
+
+val StatusCompleted = Color(0xFF16A34A)
+val StatusCompletedContainer = Color(0xFFF0FDF4)
+
+// Compatibility Aliases
+val StatusSuccess = StatusCompleted
+val StatusSuccessContainer = StatusCompletedContainer
+val StatusWarning = StatusDueToday
+val StatusWarningContainer = StatusDueTodayContainer
+val StatusDanger = StatusOverdue
+val StatusDangerContainer = StatusOverdueContainer
+val StatusInfo = StatusAssigned
+val StatusInfoContainer = StatusAssignedContainer
+val StatusPurple = StatusAccepted
+val StatusPurpleContainer = StatusAcceptedContainer

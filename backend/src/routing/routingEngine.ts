@@ -19,6 +19,9 @@ interface NormalizedEmployee {
   fullName: string;
   department: string;
   designation: string;
+  primaryUnitId?: string;
+  primaryUnitName?: string;
+  unitHierarchyIds?: string[];
   skills: string[];
   whatsappNumber: string;
   active: boolean;
@@ -129,10 +132,13 @@ export async function loadNormalizedDirectory(
       byUserId.set(uid, {
         employeeId: e.employeeId || doc.id,
         userId: uid,
-        employeeCode: e.employeeId || prev?.employeeCode || uid,
+        employeeCode: e.employeeCode || e.employeeId || prev?.employeeCode || uid,
         fullName: e.fullName || prev?.fullName || "",
         department: e.department || prev?.department || "",
         designation: e.designation || prev?.designation || "",
+        primaryUnitId: e.primaryUnitId || prev?.primaryUnitId,
+        primaryUnitName: e.primaryUnitName || prev?.primaryUnitName,
+        unitHierarchyIds: e.unitHierarchyIds || prev?.unitHierarchyIds,
         skills: e.skills?.length ? e.skills : prev?.skills || [],
         whatsappNumber: e.whatsappNumber || prev?.whatsappNumber || "",
         active: e.active,
@@ -165,6 +171,8 @@ export async function loadNormalizedDirectory(
       fullName: String(m.displayName || m.email || ""),
       department: String(m.department || ""),
       designation: "",
+      primaryUnitId: String(m.primaryUnitId || ""),
+      primaryUnitName: String(m.primaryUnitName || ""),
       skills: [],
       whatsappNumber: "",
       active: Boolean(m.active !== false),
@@ -184,6 +192,9 @@ export async function loadNormalizedDirectory(
       fullName: e.fullName || prev?.fullName || "",
       department: e.department || prev?.department || "",
       designation: e.designation || prev?.designation || "",
+      primaryUnitId: e.primaryUnitId || prev?.primaryUnitId,
+      primaryUnitName: e.primaryUnitName || prev?.primaryUnitName,
+      unitHierarchyIds: e.unitHierarchyIds || prev?.unitHierarchyIds,
       skills: e.skills?.length ? e.skills : prev?.skills || [],
       whatsappNumber: e.whatsappNumber || prev?.whatsappNumber || "",
       active: e.active,

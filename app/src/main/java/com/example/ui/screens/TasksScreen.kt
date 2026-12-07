@@ -31,8 +31,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.model.OrgUnit
 import com.example.model.TaskItem
 import com.example.model.TaskPriority
+import com.example.model.TaskSorting
 import com.example.model.TaskStatus
 import com.example.model.UserRole
 import com.example.ui.components.EmptyStateCard
@@ -59,6 +61,9 @@ fun TasksScreen(
   initialFilterKey: String,
   onCreateTask: () -> Unit,
   onOpenTaskDetail: (String) -> Unit,
+  orgUnits: List<OrgUnit> = emptyList(),
+  selectedUnitId: String = "",
+  onSelectUnitId: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   var searchQuery by remember { mutableStateOf("") }
@@ -71,7 +76,7 @@ fun TasksScreen(
   var selectedDepartment by remember { mutableStateOf<String?>(null) }
 
   val filteredTasks = remember(tasks, searchQuery, selectedTab, selectedPriority, selectedDepartment) {
-    tasks.filter { task ->
+    val matching = tasks.filter { task ->
       val matchesTab = when (selectedTab) {
         TaskFilterTab.ALL -> true
         TaskFilterTab.ASSIGNED -> task.statusEnum == TaskStatus.ASSIGNED
@@ -90,9 +95,11 @@ fun TasksScreen(
         task.taskCode.lowercase().contains(q) ||
         task.title.lowercase().contains(q) ||
         task.department.lowercase().contains(q) ||
+        task.unitName.lowercase().contains(q) ||
         task.assignedEmployeeNames.any { it.lowercase().contains(q) }
       matchesTab && matchesPriority && matchesDept && matchesQuery
     }
+    TaskSorting.sortTasksOverdueFirst(matching)
   }
 
   Scaffold(
@@ -130,7 +137,7 @@ fun TasksScreen(
           modifier = Modifier.fillMaxWidth(),
         ) {
           Text(
-            text = "Task Dashboard",
+            text = "Tasks & Operations",
             style = MaterialTheme.typography.headlineSmall,
             color = MaterialTheme.colorScheme.onBackground,
           )
@@ -144,9 +151,29 @@ fun TasksScreen(
         SearchFieldBar(
           query = searchQuery,
           onQueryChange = { searchQuery = it },
-          placeholder = "Search by ID (FS-2026-...), title, employee, dept",
+          placeholder = "Search by ID, title, employee, dept, unit",
           testTag = "tasks_search_field",
         )
+
+        if (orgUnits.isNotEmpty()) {
+          LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+              FilterChip(
+                selected = selectedUnitId.isBlank(),
+                onClick = { onSelectUnitId("") },
+                label = { Text("All Units") },
+              )
+            }
+            items(orgUnits, key = { it.unitId.ifBlank { it.id } }) { unit ->
+              val uid = unit.unitId.ifBlank { unit.id }
+              FilterChip(
+                selected = selectedUnitId == uid,
+                onClick = { onSelectUnitId(if (selectedUnitId == uid) "" else uid) },
+                label = { Text(unit.unitName) },
+              )
+            }
+          }
+        }
 
         // Status Tabs
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

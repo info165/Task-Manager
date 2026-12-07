@@ -885,3 +885,247 @@ test("Legacy org_funscholar compatibility preserved for info@funscholar.com and 
   await assertFails(founderBDb.collection("departments").doc("operations").get());
   await assertFails(founderBDb.collection("systemSettings").doc("whatsappConfig").get());
 });
+
+test("Enterprise orgUnits hierarchy, DRM downward inheritance, upward/sibling denial & cross-unit task rules", async () => {
+  const founderADb = verifiedContext(FOUNDER_A_UID, FOUNDER_A_EMAIL).firestore();
+  const drmHwhUid = "uid_drm_hwh";
+  const drmHwhDb = verifiedContext(drmHwhUid, "drm.hwh@acme.test").firestore();
+  const empADb = verifiedContext(EMP_A_UID, EMP_A_EMAIL).firestore();
+  const ts = nowPast(2000);
+
+  await assertSucceeds(
+    founderADb.collection("users").doc(FOUNDER_A_UID).set(baseUserPayload(FOUNDER_A_UID, FOUNDER_A_EMAIL))
+  );
+  await assertSucceeds(
+    createOrgViaBatch(founderADb, FOUNDER_A_UID, FOUNDER_A_EMAIL, ORG_A_ID, "Eastern Railway")
+  );
+
+  const orgRef = founderADb.collection("organizations").doc(ORG_A_ID);
+
+  // Create Zone -> Howrah Div -> Howrah Station, plus sibling Sealdah Div
+  await assertSucceeds(
+    orgRef.collection("orgUnits").doc("unit_er").set({
+      unitId: "unit_er",
+      organizationId: ORG_A_ID,
+      parentUnitId: "",
+      parentUnitName: "",
+      unitType: "ZONE",
+      unitName: "Eastern Railway",
+      unitCode: "ER",
+      unitPath: "unit_er",
+      unitHierarchyIds: ["unit_er"],
+      hierarchyDepth: 0,
+      hierarchyOrder: 0,
+      active: true,
+      createdBy: FOUNDER_A_UID,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    orgRef.collection("orgUnits").doc("unit_div_hwh").set({
+      unitId: "unit_div_hwh",
+      organizationId: ORG_A_ID,
+      parentUnitId: "unit_er",
+      parentUnitName: "Eastern Railway",
+      unitType: "DIVISION",
+      unitName: "Howrah Division",
+      unitCode: "HWH",
+      unitPath: "unit_er/unit_div_hwh",
+      unitHierarchyIds: ["unit_er", "unit_div_hwh"],
+      hierarchyDepth: 1,
+      hierarchyOrder: 1,
+      active: true,
+      createdBy: FOUNDER_A_UID,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    orgRef.collection("orgUnits").doc("unit_div_slda").set({
+      unitId: "unit_div_slda",
+      organizationId: ORG_A_ID,
+      parentUnitId: "unit_er",
+      parentUnitName: "Eastern Railway",
+      unitType: "DIVISION",
+      unitName: "Sealdah Division",
+      unitCode: "SLDA",
+      unitPath: "unit_er/unit_div_slda",
+      unitHierarchyIds: ["unit_er", "unit_div_slda"],
+      hierarchyDepth: 1,
+      hierarchyOrder: 2,
+      active: true,
+      createdBy: FOUNDER_A_UID,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Seed DRM Howrah (DIVISION_ADMIN scoped strictly to unit_div_hwh) and Emp A
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("organizationMemberships").doc(`${ORG_A_ID}_${drmHwhUid}`).set({
+      membershipId: `${ORG_A_ID}_${drmHwhUid}`,
+      organizationId: ORG_A_ID,
+      organizationName: "Eastern Railway",
+      userId: drmHwhUid,
+      email: "drm.hwh@acme.test",
+      role: "DIVISION_ADMIN",
+      department: "Operating",
+      primaryUnitId: "unit_div_hwh",
+      primaryUnitName: "Howrah Division",
+      authorizedUnitIds: ["unit_div_hwh"],
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("organizationMemberships").doc(`${ORG_A_ID}_${EMP_A_UID}`).set({
+      membershipId: `${ORG_A_ID}_${EMP_A_UID}`,
+      organizationId: ORG_A_ID,
+      organizationName: "Eastern Railway",
+      userId: EMP_A_UID,
+      email: EMP_A_EMAIL,
+      role: "EMPLOYEE",
+      department: "Operating",
+      primaryUnitId: "unit_stn_hwh",
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  // DRM Howrah CAN create child station under Howrah Division
+  const drmOrgRef = drmHwhDb.collection("organizations").doc(ORG_A_ID);
+  await assertSucceeds(
+    drmOrgRef.collection("orgUnits").doc("unit_stn_hwh").set({
+      unitId: "unit_stn_hwh",
+      organizationId: ORG_A_ID,
+      parentUnitId: "unit_div_hwh",
+      parentUnitName: "Howrah Division",
+      unitType: "STATION",
+      unitName: "Howrah Junction",
+      unitCode: "HWH-STN",
+      unitPath: "unit_er/unit_div_hwh/unit_stn_hwh",
+      unitHierarchyIds: ["unit_er", "unit_div_hwh", "unit_stn_hwh"],
+      hierarchyDepth: 2,
+      hierarchyOrder: 3,
+      active: true,
+      createdBy: drmHwhUid,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // DRM Howrah CANNOT create unit under Sealdah Division or update parent Zone unit_er
+  await assertFails(
+    drmOrgRef.collection("orgUnits").doc("unit_stn_sdah").set({
+      unitId: "unit_stn_sdah",
+      organizationId: ORG_A_ID,
+      parentUnitId: "unit_div_slda",
+      parentUnitName: "Sealdah Division",
+      unitType: "STATION",
+      unitName: "Sealdah Station",
+      unitCode: "SDAH",
+      unitPath: "unit_er/unit_div_slda/unit_stn_sdah",
+      unitHierarchyIds: ["unit_er", "unit_div_slda", "unit_stn_sdah"],
+      hierarchyDepth: 2,
+      hierarchyOrder: 4,
+      active: true,
+      createdBy: drmHwhUid,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    drmOrgRef.collection("orgUnits").doc("unit_er").update({
+      unitName: "Tampered Zone",
+      updatedAt: nowPast(100),
+    })
+  );
+
+  // Employee CANNOT create orgUnits
+  const empOrgRef = empADb.collection("organizations").doc(ORG_A_ID);
+  await assertFails(
+    empOrgRef.collection("orgUnits").doc("unit_rogue").set({
+      unitId: "unit_rogue",
+      organizationId: ORG_A_ID,
+      parentUnitId: "unit_stn_hwh",
+      unitType: "TEAM",
+      unitName: "Rogue Team",
+      unitPath: "unit_er/unit_div_hwh/unit_stn_hwh/unit_rogue",
+      unitHierarchyIds: ["unit_er", "unit_div_hwh", "unit_stn_hwh", "unit_rogue"],
+      hierarchyDepth: 3,
+      hierarchyOrder: 5,
+      active: true,
+      createdBy: EMP_A_UID,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Owner creates task in Howrah Station (DRM inherits read!) and task in Sealdah Div (DRM denied!)
+  await assertSucceeds(
+    orgRef.collection("tasks").doc("FS-2026-00011").set({
+      organizationId: ORG_A_ID,
+      taskCode: "FS-2026-00011",
+      title: "Howrah Yard Signal",
+      description: "Check points.",
+      additionalInstructions: "",
+      unitId: "unit_stn_hwh",
+      unitName: "Howrah Junction",
+      unitPath: "unit_er/unit_div_hwh/unit_stn_hwh",
+      unitHierarchyIds: ["unit_er", "unit_div_hwh", "unit_stn_hwh"],
+      createdBy: FOUNDER_A_UID,
+      createdByName: "GM",
+      assignedEmployeeIds: [EMP_A_UID],
+      assignedEmployeeNames: ["Emp A"],
+      teamId: "",
+      teamName: "",
+      department: "Operating",
+      priority: "HIGH",
+      status: "ASSIGNED",
+      deadlineAt: nowFuture(),
+      completionRemarks: "",
+      attachmentLinks: [],
+      evidenceLinks: [],
+      managerUids: [FOUNDER_A_UID],
+      viewerUids: [FOUNDER_A_UID, EMP_A_UID],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    orgRef.collection("tasks").doc("FS-2026-00012").set({
+      organizationId: ORG_A_ID,
+      taskCode: "FS-2026-00012",
+      title: "Sealdah Track Check",
+      description: "Routine.",
+      additionalInstructions: "",
+      unitId: "unit_div_slda",
+      unitName: "Sealdah Division",
+      unitPath: "unit_er/unit_div_slda",
+      unitHierarchyIds: ["unit_er", "unit_div_slda"],
+      createdBy: FOUNDER_A_UID,
+      createdByName: "GM",
+      assignedEmployeeIds: [],
+      assignedEmployeeNames: [],
+      teamId: "",
+      teamName: "",
+      department: "Engineering",
+      priority: "MEDIUM",
+      status: "ASSIGNED",
+      deadlineAt: nowFuture(),
+      completionRemarks: "",
+      attachmentLinks: [],
+      evidenceLinks: [],
+      managerUids: [FOUNDER_A_UID],
+      viewerUids: [FOUNDER_A_UID],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // DRM Howrah CAN get inherited Howrah station task even if not in viewerUids, CANNOT get Sealdah task
+  await assertSucceeds(drmOrgRef.collection("tasks").doc("FS-2026-00011").get());
+  await assertFails(drmOrgRef.collection("tasks").doc("FS-2026-00012").get());
+});

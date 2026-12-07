@@ -6,21 +6,34 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.example.R
 import com.example.model.AvailabilityStatus
+import com.example.model.BulkEmployeeImportResult
+import com.example.model.BulkEmployeeImportRow
+import com.example.model.BulkEmployeeRowResult
+import com.example.model.DepartmentMetricBreakdown
+import com.example.model.DepartmentRecord
+import com.example.model.EmployeeMetricBreakdown
+import com.example.model.HierarchyAccessHelper
 import com.example.model.IntegrationHealthReport
 import com.example.model.IntegrationSettingsDoc
+import com.example.model.OperationalReportSummary
+import com.example.model.OrgUnit
+import com.example.model.OrgUnitType
 import com.example.model.PhoneFormatUtils
 import com.example.model.RoutingRecommendation
 import com.example.model.RoutingRule
 import com.example.model.SpeechLanguageOption
 import com.example.model.SyncStatus
 import com.example.model.TaskAssignment
+import com.example.model.TaskCreationOutcome
 import com.example.model.TaskEvent
 import com.example.model.TaskIdFormatter
 import com.example.model.TaskItem
 import com.example.model.TaskPriority
+import com.example.model.TaskSorting
 import com.example.model.TaskStatus
 import com.example.model.Team
 import com.example.model.TenantRole
+import com.example.model.UnitMetricBreakdown
 import com.example.model.UserProfile
 import com.example.model.UserRole
 import com.example.model.VoiceTaskDraftResult
@@ -108,6 +121,13 @@ class FunscholarRepository(
     } else if (_syncStatus.value == SyncStatus.PENDING_SYNCHRONISATION) {
       _syncStatus.value = SyncStatus.SAVED
     }
+  }
+
+  fun observeDarkModeEnabled(): Flow<Boolean> =
+    backendPreferencesStore?.configFlow?.map { it.darkModeEnabled } ?: flowOf(false)
+
+  suspend fun setDarkModeEnabled(enabled: Boolean) {
+    backendPreferencesStore?.setDarkModeEnabled(enabled)
   }
 
   val workspace: TenantWorkspaceRepository = TenantWorkspaceRepository(
@@ -490,6 +510,7 @@ class FunscholarRepository(
     uid: String,
     organizationId: String,
     tenantRole: TenantRole,
+    authorizedUnitIds: List<String> = emptyList(),
   ): Flow<List<UserProfile>> = flow {
     if (uid.isBlank() || organizationId.isBlank()) {
       emit(emptyList())
@@ -503,9 +524,31 @@ class FunscholarRepository(
           .let { list ->
             when {
               tenantRole.isOrgAdmin -> list
+              tenantRole.isBranchAdmin -> list.filter { emp ->
+                val empUid = emp.userId.ifBlank { emp.id }
+                empUid == uid ||
+                  emp.reportingManagerId == uid ||
+                  uid in emp.managerUids ||
+                  HierarchyAccessHelper.hasInheritedUnitAccess(
+                    role = tenantRole,
+                    authorizedUnitIds = authorizedUnitIds,
+                    targetUnitId = emp.primaryUnitId,
+                    targetUnitHierarchyIds = emp.unitHierarchyIds,
+                    targetUnitPath = emp.unitPath,
+                  )
+              }
               tenantRole.isManagerOrAbove -> list.filter { emp ->
                 val empUid = emp.userId.ifBlank { emp.id }
-                empUid == uid || emp.reportingManagerId == uid || uid in emp.managerUids
+                empUid == uid ||
+                  emp.reportingManagerId == uid ||
+                  uid in emp.managerUids ||
+                  (authorizedUnitIds.isNotEmpty() && HierarchyAccessHelper.hasInheritedUnitAccess(
+                    role = tenantRole,
+                    authorizedUnitIds = authorizedUnitIds,
+                    targetUnitId = emp.primaryUnitId,
+                    targetUnitHierarchyIds = emp.unitHierarchyIds,
+                    targetUnitPath = emp.unitPath,
+                  ))
               }
               else -> list.filter { emp -> (emp.userId.ifBlank { emp.id }) == uid }
             }
@@ -561,58 +604,118 @@ class FunscholarRepository(
     uid: String,
     organizationId: String,
     tenantRole: TenantRole,
+    primaryUnitId: String = "",
   ): Flow<List<TaskItem>> = flow {
     if (uid.isBlank() || organizationId.isBlank()) {
       emit(emptyList())
       return@flow
     }
     val col = orgCol(organizationId, COL_TASKS)
-    val query = if (tenantRole.isOrgAdmin) {
-      col
-    } else {
-      col.whereArrayContains("viewerUids", uid)
+    if (tenantRole.isOrgAdmin) {
+      emitAll(
+        col.snapshots(MetadataChanges.INCLUDE)
+          .map { snap ->
+            onSnapshotMetadata(snap.metadata.hasPendingWrites())
+            TaskSorting.sortTasksOverdueFirst(
+              snap.toObjects(TaskItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE),
+            )
+          }
+          .catch { error ->
+            unwrapAndLog(error, OperationType.LIST, "organizations/$organizationId/$COL_TASKS", uid)
+            throw error
+          },
+      )
+      return@flow
     }
-    emitAll(
-      query.snapshots(MetadataChanges.INCLUDE)
+
+    val viewerFlow = col.whereArrayContains("viewerUids", uid)
+      .snapshots(MetadataChanges.INCLUDE)
+      .map { snap ->
+        onSnapshotMetadata(snap.metadata.hasPendingWrites())
+        snap.toObjects(TaskItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+      }
+      .catch { error ->
+        unwrapAndLog(error, OperationType.LIST, "organizations/$organizationId/$COL_TASKS", uid)
+        throw error
+      }
+
+    if (primaryUnitId.isNotBlank() && (tenantRole.isBranchAdmin || tenantRole == TenantRole.DEPARTMENT_HEAD)) {
+      val unitFlow = col.whereArrayContains("unitHierarchyIds", primaryUnitId)
+        .snapshots(MetadataChanges.INCLUDE)
         .map { snap ->
-          onSnapshotMetadata(snap.metadata.hasPendingWrites())
           snap.toObjects(TaskItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
         }
-        .catch { error ->
-          unwrapAndLog(error, OperationType.LIST, "organizations/$organizationId/$COL_TASKS", uid)
-          throw error
+        .catch { emit(emptyList()) }
+      emitAll(
+        combine(viewerFlow, unitFlow) { a, b ->
+          val merged = linkedMapOf<String, TaskItem>()
+          a.forEach { merged[it.id.ifBlank { it.taskCode }] = it }
+          b.forEach { merged[it.id.ifBlank { it.taskCode }] = it }
+          TaskSorting.sortTasksOverdueFirst(merged.values.toList())
         },
-    )
+      )
+    } else {
+      emitAll(viewerFlow.map { TaskSorting.sortTasksOverdueFirst(it) })
+    }
   }
 
   fun observeAssignments(
     uid: String,
     organizationId: String,
     tenantRole: TenantRole,
+    primaryUnitId: String = "",
   ): Flow<List<TaskAssignment>> = flow {
     if (uid.isBlank() || organizationId.isBlank()) {
       emit(emptyList())
       return@flow
     }
     val col = orgCol(organizationId, COL_TASK_ASSIGNMENTS)
-    val query = if (tenantRole.isOrgAdmin) {
-      col
-    } else {
-      col.whereArrayContains("viewerUids", uid)
+    if (tenantRole.isOrgAdmin) {
+      emitAll(
+        col.snapshots(MetadataChanges.INCLUDE)
+          .map { snap ->
+            onSnapshotMetadata(snap.metadata.hasPendingWrites())
+            TaskSorting.sortAssignmentsOverdueFirst(
+              snap.toObjects(TaskAssignment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE),
+            )
+          }
+          .catch { error ->
+            unwrapAndLog(error, OperationType.LIST, "organizations/$organizationId/$COL_TASK_ASSIGNMENTS", uid)
+            throw error
+          },
+      )
+      return@flow
     }
-    emitAll(
-      query.snapshots(MetadataChanges.INCLUDE)
+
+    val viewerFlow = col.whereArrayContains("viewerUids", uid)
+      .snapshots(MetadataChanges.INCLUDE)
+      .map { snap ->
+        onSnapshotMetadata(snap.metadata.hasPendingWrites())
+        snap.toObjects(TaskAssignment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+      }
+      .catch { error ->
+        unwrapAndLog(error, OperationType.LIST, "organizations/$organizationId/$COL_TASK_ASSIGNMENTS", uid)
+        throw error
+      }
+
+    if (primaryUnitId.isNotBlank() && (tenantRole.isBranchAdmin || tenantRole == TenantRole.DEPARTMENT_HEAD)) {
+      val unitFlow = col.whereArrayContains("unitHierarchyIds", primaryUnitId)
+        .snapshots(MetadataChanges.INCLUDE)
         .map { snap ->
-          onSnapshotMetadata(snap.metadata.hasPendingWrites())
           snap.toObjects(TaskAssignment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            .sortedBy { it.deadlineAt ?: Timestamp(Long.MAX_VALUE / 1000, 0) }
         }
-        .catch { error ->
-          unwrapAndLog(error, OperationType.LIST, "organizations/$organizationId/$COL_TASK_ASSIGNMENTS", uid)
-          throw error
+        .catch { emit(emptyList()) }
+      emitAll(
+        combine(viewerFlow, unitFlow) { a, b ->
+          val merged = linkedMapOf<String, TaskAssignment>()
+          a.forEach { merged[it.id] = it }
+          b.forEach { merged[it.id] = it }
+          TaskSorting.sortAssignmentsOverdueFirst(merged.values.toList())
         },
-    )
+      )
+    } else {
+      emitAll(viewerFlow.map { TaskSorting.sortAssignmentsOverdueFirst(it) })
+    }
   }
 
   fun observeAllTaskEvents(
@@ -768,6 +871,27 @@ class FunscholarRepository(
     )
   }
 
+  fun observeDepartmentRecords(uid: String, organizationId: String): Flow<List<DepartmentRecord>> = flow {
+    if (uid.isBlank() || organizationId.isBlank()) {
+      emit(emptyList())
+      return@flow
+    }
+    val col = orgCol(organizationId, COL_DEPARTMENTS)
+    emitAll(
+      col.snapshots(MetadataChanges.INCLUDE)
+        .map { snap ->
+          onSnapshotMetadata(snap.metadata.hasPendingWrites())
+          snap.toObjects(DepartmentRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            .filter { it.active }
+            .sortedBy { it.name.lowercase() }
+        }
+        .catch { error ->
+          unwrapAndLog(error, OperationType.LIST, "organizations/$organizationId/$COL_DEPARTMENTS", uid)
+          emit(emptyList())
+        },
+    )
+  }
+
   fun observeRoutingRules(
     uid: String,
     organizationId: String,
@@ -839,6 +963,10 @@ class FunscholarRepository(
     availabilityStatus: AvailabilityStatus = AvailabilityStatus.AVAILABLE,
     preferredLanguage: SpeechLanguageOption = SpeechLanguageOption.EN_IN,
     whatsappNotificationConsent: Boolean = true,
+    tenantRoleOverride: TenantRole? = null,
+    primaryUnit: OrgUnit? = null,
+    additionalDepartmentIds: List<String> = emptyList(),
+    operationalLocation: String = "",
   ): Result<Unit> {
     require(organizationId.isNotBlank()) { "Select or create an organization first." }
     val trimmedName = name.trim().take(100)
@@ -852,14 +980,24 @@ class FunscholarRepository(
     val targetId = existingId?.takeIf { it.isNotBlank() } ?: "emp_${UUID.randomUUID().toString().replace("-", "").take(12)}"
     val cleanDept = department.trim().ifBlank { "Operations" }.take(80)
     val deptId = "dept_${cleanDept.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "ops" }}"
+    val cleanDeptIds = (listOf(deptId) + additionalDepartmentIds).distinct().take(30)
     val cleanSkills = skills.map { it.trim().take(60) }.filter { it.isNotEmpty() }.distinct().take(30)
     val cleanCode = employeeCode.trim().ifBlank { "FS-${targetId.takeLast(5).uppercase()}" }.take(60)
     val cleanDesignation = designation.trim().take(80)
-    val mappedTenantRole = when (role) {
+    val mappedTenantRole = tenantRoleOverride ?: when (role) {
       UserRole.ADMIN -> TenantRole.ORGANIZATION_ADMIN
       UserRole.MANAGER -> TenantRole.MANAGER
       UserRole.EMPLOYEE -> TenantRole.EMPLOYEE
     }
+    val legacyRole = mappedTenantRole.toLegacyRole()
+    val unitId = primaryUnit?.unitId?.ifBlank { primaryUnit.id }.orEmpty()
+    val unitName = primaryUnit?.unitName.orEmpty()
+    val unitPath = primaryUnit?.unitPath.orEmpty()
+    val unitHierarchyIds = primaryUnit?.unitHierarchyIds.orEmpty().ifEmpty {
+      if (unitId.isNotBlank()) listOf(unitId) else emptyList()
+    }
+    val unitIds = if (unitId.isNotBlank()) listOf(unitId) else emptyList()
+    val cleanLocation = operationalLocation.trim().ifBlank { unitName }.take(150)
 
     val path = "organizations/$organizationId/$COL_EMPLOYEES/$targetId"
     return try {
@@ -885,7 +1023,7 @@ class FunscholarRepository(
       val existingEmpSnap = empRef.get().await()
 
       if (existingId.isNullOrBlank() || !existingEmpSnap.exists()) {
-        val empPayload = mapOf(
+        val empPayload = mutableMapOf<String, Any>(
           "employeeId" to targetId,
           "organizationId" to organizationId,
           "userId" to targetId,
@@ -896,9 +1034,16 @@ class FunscholarRepository(
           "whatsappNumber" to normalizedWhatsapp,
           "departmentId" to deptId,
           "department" to cleanDept,
+          "departmentIds" to cleanDeptIds,
+          "primaryUnitId" to unitId,
+          "primaryUnitName" to unitName.take(120),
+          "unitPath" to unitPath.take(500),
+          "unitIds" to unitIds,
+          "unitHierarchyIds" to unitHierarchyIds,
+          "operationalLocation" to cleanLocation,
           "designation" to cleanDesignation,
           "skills" to cleanSkills,
-          "role" to role.name,
+          "role" to legacyRole.name,
           "tenantRole" to mappedTenantRole.name,
           "reportingManagerId" to reportingManagerId,
           "reportingManagerName" to reportingManagerName.take(100),
@@ -924,9 +1069,16 @@ class FunscholarRepository(
             "whatsappNumber" to normalizedWhatsapp,
             "departmentId" to deptId,
             "department" to cleanDept,
+            "departmentIds" to cleanDeptIds,
+            "primaryUnitId" to unitId,
+            "primaryUnitName" to unitName.take(120),
+            "unitPath" to unitPath.take(500),
+            "unitIds" to unitIds,
+            "unitHierarchyIds" to unitHierarchyIds,
+            "operationalLocation" to cleanLocation,
             "designation" to cleanDesignation,
             "skills" to cleanSkills,
-            "role" to role.name,
+            "role" to legacyRole.name,
             "tenantRole" to mappedTenantRole.name,
             "reportingManagerId" to reportingManagerId,
             "reportingManagerName" to reportingManagerName.take(100),
@@ -957,6 +1109,11 @@ class FunscholarRepository(
             "role" to preservedRole,
             "departmentId" to deptId,
             "department" to cleanDept,
+            "departmentIds" to cleanDeptIds,
+            "primaryUnitId" to unitId,
+            "primaryUnitName" to unitName.take(120),
+            "unitPath" to unitPath.take(500),
+            "authorizedUnitIds" to unitIds,
             "reportingManagerId" to reportingManagerId,
             "reportingManagerName" to reportingManagerName.take(100),
             "managerUids" to managerUids,
@@ -972,6 +1129,11 @@ class FunscholarRepository(
               "role" to preservedRole,
               "departmentId" to deptId,
               "department" to cleanDept,
+              "departmentIds" to cleanDeptIds,
+              "primaryUnitId" to unitId,
+              "primaryUnitName" to unitName.take(120),
+              "unitPath" to unitPath.take(500),
+              "authorizedUnitIds" to unitIds,
               "reportingManagerId" to reportingManagerId,
               "reportingManagerName" to reportingManagerName.take(100),
               "managerUids" to managerUids,
@@ -989,6 +1151,329 @@ class FunscholarRepository(
     } catch (e: Exception) {
       markFailed(e)
       handleFirestoreError(e, OperationType.WRITE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun transferEmployeeUnit(
+    organizationId: String,
+    employee: UserProfile,
+    newUnit: OrgUnit,
+    newDepartment: String,
+    newReportingManager: UserProfile?,
+  ): Result<Unit> {
+    val empId = employee.userId.ifBlank { employee.id }
+    val unitId = newUnit.unitId.ifBlank { newUnit.id }
+    val unitHierarchyIds = newUnit.unitHierarchyIds.ifEmpty { listOf(unitId) }
+    val cleanDept = newDepartment.trim().ifBlank { employee.department.ifBlank { "Operations" } }.take(80)
+    val deptId = "dept_${cleanDept.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "ops" }}"
+    val mgrId = newReportingManager?.let { it.userId.ifBlank { it.id } } ?: employee.reportingManagerId
+    val mgrName = newReportingManager?.name ?: employee.reportingManagerName
+    val mgrUids = if (mgrId.isNotBlank()) listOf(mgrId) else emptyList()
+
+    return try {
+      requireUserId()
+      markSaving()
+      orgCol(organizationId, COL_EMPLOYEES).document(empId).update(
+        mapOf(
+          "primaryUnitId" to unitId,
+          "primaryUnitName" to newUnit.unitName.take(120),
+          "unitPath" to newUnit.unitPath.take(500),
+          "unitIds" to listOf(unitId),
+          "unitHierarchyIds" to unitHierarchyIds,
+          "operationalLocation" to newUnit.unitName.take(150),
+          "departmentId" to deptId,
+          "department" to cleanDept,
+          "departmentIds" to listOf(deptId),
+          "reportingManagerId" to mgrId,
+          "reportingManagerName" to mgrName.take(100),
+          "managerUids" to mgrUids,
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ),
+      ).await()
+
+      val memRef = db.collection(COL_ORG_MEMBERSHIPS).document("${organizationId}_$empId")
+      if (runCatching { memRef.get().await().exists() }.getOrDefault(false)) {
+        memRef.update(
+          mapOf(
+            "primaryUnitId" to unitId,
+            "primaryUnitName" to newUnit.unitName.take(120),
+            "unitPath" to newUnit.unitPath.take(500),
+            "authorizedUnitIds" to listOf(unitId),
+            "departmentId" to deptId,
+            "department" to cleanDept,
+            "reportingManagerId" to mgrId,
+            "reportingManagerName" to mgrName.take(100),
+            "managerUids" to mgrUids,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          ),
+        ).await()
+      }
+      markSaved()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      markFailed(e)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun bulkImportEmployees(
+    organizationId: String,
+    rows: List<BulkEmployeeImportRow>,
+    autoCreateMissingUnitsAndDepartments: Boolean = true,
+  ): Result<BulkEmployeeImportResult> {
+    require(organizationId.isNotBlank()) { "Select or create an organization first." }
+    require(rows.isNotEmpty()) { "No rows found in uploaded CSV/Excel file." }
+
+    val user = auth.currentUser ?: return Result.failure(IllegalStateException("Not signed in."))
+    val waRuntime = runCatching { getBackendRuntimeConfig(organizationId) }.getOrNull()
+    if (waRuntime != null && waRuntime.backendUrl.isNotBlank() && waRuntime.idToken.isNotBlank()) {
+      val backendRes = backendClient.bulkImportEmployees(
+        backendUrl = waRuntime.backendUrl,
+        idToken = waRuntime.idToken,
+        orgId = organizationId,
+        rows = rows,
+        autoCreateMissingUnitsAndDepartments = autoCreateMissingUnitsAndDepartments,
+      )
+      if (backendRes.isSuccess) return backendRes
+      val err = backendRes.exceptionOrNull()
+      if (err is BackendHttpException && err.statusCode in 400..499) {
+        return Result.failure(err)
+      }
+    }
+
+    // Direct Firestore fallback with strict privilege escalation prevention
+    return try {
+      val actorUid = user.uid
+      markSaving()
+      val unitsCol = orgCol(organizationId, COL_ORG_UNITS)
+      val deptsCol = orgCol(organizationId, COL_DEPARTMENTS)
+      val empsCol = orgCol(organizationId, COL_EMPLOYEES)
+
+      val unitDocs = unitsCol.get().await().toObjects(OrgUnit::class.java)
+      val unitsById = unitDocs.associateBy { it.unitId.ifBlank { it.id } }.toMutableMap()
+      val unitsByName = mutableMapOf<String, OrgUnit>().apply {
+        unitDocs.forEach { u ->
+          put(u.unitName.trim().lowercase(), u)
+          if (u.unitCode.isNotBlank()) put(u.unitCode.trim().lowercase(), u)
+        }
+      }
+      val existingDepts = deptsCol.get().await().documents
+        .mapNotNull { it.getString("name")?.trim()?.lowercase() }.toMutableSet()
+      val existingEmps = empsCol.get().await().documents.mapNotNull { it.toOrgEmployeeProfile() }
+      val empByNameOrCode = mutableMapOf<String, UserProfile>().apply {
+        existingEmps.forEach { e ->
+          put(e.name.trim().lowercase(), e)
+          if (e.employeeCode.isNotBlank()) put(e.employeeCode.trim().lowercase(), e)
+        }
+      }
+
+      val createdUnits = mutableListOf<String>()
+      val createdDepts = mutableListOf<String>()
+      val results = mutableListOf<BulkEmployeeRowResult>()
+      var importedCount = 0
+      var errorCount = 0
+
+      rows.forEachIndexed { idx, row ->
+        val rowNum = idx + 1
+        val warnings = mutableListOf<String>()
+        val name = row.name.trim()
+        val desig = row.designation.trim()
+        val dept = row.department.trim()
+        val wa = PhoneFormatUtils.normalizeToE164(row.whatsappNumber)
+        if (name.isBlank() || desig.isBlank() || dept.isBlank() || wa.isBlank() || !PhoneFormatUtils.isValidE164OrEmpty(wa)) {
+          errorCount++
+          results += BulkEmployeeRowResult(
+            rowIndex = rowNum,
+            name = name.ifBlank { "Row $rowNum" },
+            status = "ERROR",
+            error = "Mandatory fields missing or invalid WhatsApp E.164 number (Name, Designation, Department, WhatsApp Number).",
+          )
+          return@forEachIndexed
+        }
+
+        if (BulkImportExportHelper.isPrivilegedRoleAttempt(row.requestedRole)) {
+          warnings += "Disallowed privileged role '${row.requestedRole}' blocked; defaulted to EMPLOYEE."
+        }
+        val assignedRole = BulkImportExportHelper.sanitizeBulkImportRole(row.requestedRole)
+
+        val deptSlug = "dept_${dept.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "dept" }}"
+        if (dept.lowercase() !in existingDepts && autoCreateMissingUnitsAndDepartments) {
+          deptsCol.document(deptSlug).set(
+            mapOf(
+              "departmentId" to deptSlug,
+              "organizationId" to organizationId,
+              "name" to dept.take(80),
+              "departmentCode" to dept.take(6).uppercase().replace(Regex("[^A-Z0-9]"), ""),
+              "description" to "$dept department",
+              "headUserId" to "",
+              "active" to true,
+              "createdBy" to actorUid,
+              "createdAt" to FieldValue.serverTimestamp(),
+              "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+          ).await()
+          existingDepts += dept.lowercase()
+          createdDepts += dept.take(80)
+        }
+
+        val divName = row.division.trim()
+        var divisionUnit = if (divName.isNotBlank()) unitsByName[divName.lowercase()] else null
+        if (divName.isNotBlank() && divisionUnit == null && autoCreateMissingUnitsAndDepartments) {
+          val divId = "unit_${divName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').take(40)}"
+          val rootId = unitsById.values.firstOrNull { it.parentUnitId.isBlank() }?.unitId.orEmpty()
+          val (pPath, pIds, pDepth) = HierarchyAccessHelper.computeAncestry(divId, rootId, unitsById)
+          val newDiv = OrgUnit(
+            id = divId,
+            unitId = divId,
+            organizationId = organizationId,
+            parentUnitId = rootId,
+            unitType = OrgUnitType.DIVISION.name,
+            unitName = divName.take(120),
+            unitCode = divName.take(6).uppercase(),
+            unitPath = pPath,
+            unitHierarchyIds = pIds,
+            hierarchyDepth = pDepth,
+          )
+          unitsCol.document(divId).set(
+            mapOf(
+              "unitId" to divId,
+              "organizationId" to organizationId,
+              "parentUnitId" to rootId,
+              "parentUnitName" to unitsById[rootId]?.unitName.orEmpty(),
+              "unitType" to OrgUnitType.DIVISION.name,
+              "unitName" to divName.take(120),
+              "unitCode" to divName.take(6).uppercase(),
+              "unitPath" to pPath,
+              "unitHierarchyIds" to pIds,
+              "hierarchyDepth" to pDepth,
+              "hierarchyOrder" to unitsById.size + 1,
+              "active" to true,
+              "createdBy" to actorUid,
+              "createdAt" to FieldValue.serverTimestamp(),
+              "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+          ).await()
+          unitsById[divId] = newDiv
+          unitsByName[divName.lowercase()] = newDiv
+          createdUnits += newDiv.unitName
+          divisionUnit = newDiv
+        }
+
+        val unitName = row.unit.trim()
+        var unitObj = if (unitName.isNotBlank()) unitsByName[unitName.lowercase()] else divisionUnit
+        if (unitName.isNotBlank() && unitObj == null && autoCreateMissingUnitsAndDepartments) {
+          val uId = "unit_${unitName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').take(40)}"
+          val pId = divisionUnit?.unitId.orEmpty()
+          val (uPath, uIds, uDepth) = HierarchyAccessHelper.computeAncestry(uId, pId, unitsById)
+          val newUnit = OrgUnit(
+            id = uId,
+            unitId = uId,
+            organizationId = organizationId,
+            parentUnitId = pId,
+            unitType = OrgUnitType.OPERATIONAL_UNIT.name,
+            unitName = unitName.take(120),
+            unitCode = unitName.take(6).uppercase(),
+            unitPath = uPath,
+            unitHierarchyIds = uIds,
+            hierarchyDepth = uDepth,
+          )
+          unitsCol.document(uId).set(
+            mapOf(
+              "unitId" to uId,
+              "organizationId" to organizationId,
+              "parentUnitId" to pId,
+              "parentUnitName" to divisionUnit?.unitName.orEmpty(),
+              "unitType" to OrgUnitType.OPERATIONAL_UNIT.name,
+              "unitName" to unitName.take(120),
+              "unitCode" to unitName.take(6).uppercase(),
+              "unitPath" to uPath,
+              "unitHierarchyIds" to uIds,
+              "hierarchyDepth" to uDepth,
+              "hierarchyOrder" to unitsById.size + 1,
+              "active" to true,
+              "createdBy" to actorUid,
+              "createdAt" to FieldValue.serverTimestamp(),
+              "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+          ).await()
+          unitsById[uId] = newUnit
+          unitsByName[unitName.lowercase()] = newUnit
+          createdUnits += newUnit.unitName
+          unitObj = newUnit
+        }
+
+        val mgrProfile = row.reportingManager.trim().takeIf { it.isNotBlank() }?.let { empByNameOrCode[it.lowercase()] }
+        val empCode = row.employeeCode.trim().ifBlank { "EMP-${UUID.randomUUID().toString().take(6).uppercase()}" }.take(60)
+        val empId = "emp_${(row.employeeCode.ifBlank { "${name}_${wa.takeLast(4)}" }).lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').take(48)}"
+
+        empsCol.document(empId).set(
+          mapOf(
+            "employeeId" to empId,
+            "organizationId" to organizationId,
+            "userId" to empId,
+            "employeeCode" to empCode,
+            "fullName" to name.take(100),
+            "email" to row.email.trim().lowercase().take(150),
+            "mobileNumber" to wa,
+            "whatsappNumber" to wa,
+            "departmentId" to deptSlug,
+            "department" to dept.take(80),
+            "departmentIds" to listOf(deptSlug),
+            "primaryUnitId" to unitObj?.unitId.orEmpty(),
+            "primaryUnitName" to unitObj?.unitName.orEmpty(),
+            "unitPath" to unitObj?.unitPath.orEmpty(),
+            "unitIds" to listOfNotNull(unitObj?.unitId?.takeIf { it.isNotBlank() }),
+            "unitHierarchyIds" to unitObj?.unitHierarchyIds.orEmpty(),
+            "operationalLocation" to (unitObj?.unitName ?: divName),
+            "designation" to desig.take(80),
+            "skills" to emptyList<String>(),
+            "role" to assignedRole.toLegacyRole().name,
+            "tenantRole" to assignedRole.name,
+            "reportingManagerId" to (mgrProfile?.userId.orEmpty()),
+            "reportingManagerName" to (mgrProfile?.name ?: row.reportingManager.trim()).take(100),
+            "managerUids" to listOfNotNull(mgrProfile?.userId?.takeIf { it.isNotBlank() }),
+            "teamIds" to emptyList<String>(),
+            "active" to true,
+            "availabilityStatus" to AvailabilityStatus.AVAILABLE.name,
+            "currentOpenTaskCount" to 0,
+            "preferredLanguage" to SpeechLanguageOption.EN_IN.code,
+            "whatsappNotificationConsent" to true,
+            "createdBy" to actorUid,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+          ),
+        ).await()
+
+        empByNameOrCode[name.lowercase()] = UserProfile(id = empId, userId = empId, name = name, employeeCode = empCode)
+        empByNameOrCode[empCode.lowercase()] = UserProfile(id = empId, userId = empId, name = name, employeeCode = empCode)
+        importedCount++
+        results += BulkEmployeeRowResult(
+          rowIndex = rowNum,
+          name = name,
+          status = "IMPORTED",
+          assignedRole = assignedRole.name,
+          warnings = warnings,
+        )
+      }
+
+      markSaved()
+      Result.success(
+        BulkEmployeeImportResult(
+          totalRows = rows.size,
+          importedCount = importedCount,
+          errorCount = errorCount,
+          createdDepartments = createdDepts.distinct(),
+          createdUnits = createdUnits.distinct(),
+          results = results,
+        ),
+      )
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      markFailed(e)
       Result.failure(e)
     }
   }
@@ -1186,11 +1671,46 @@ class FunscholarRepository(
     assignees: List<UserProfile>,
     team: Team?,
     attachmentLinks: List<String>,
-  ): Result<String> {
+    selectedUnit: OrgUnit? = null,
+    scheduledStartAtMillis: Long? = null,
+    estimatedDurationMinutes: Int = 0,
+  ): Result<String> = createTaskWithOutcome(
+    organizationId = organizationId,
+    actorProfile = actorProfile,
+    title = title,
+    description = description,
+    additionalInstructions = additionalInstructions,
+    department = department,
+    priority = priority,
+    deadlineAtMillis = deadlineAtMillis,
+    assignees = assignees,
+    team = team,
+    attachmentLinks = attachmentLinks,
+    selectedUnit = selectedUnit,
+    scheduledStartAtMillis = scheduledStartAtMillis,
+    estimatedDurationMinutes = estimatedDurationMinutes,
+  ).map { it.taskCode }
+
+  suspend fun createTaskWithOutcome(
+    organizationId: String,
+    actorProfile: UserProfile,
+    title: String,
+    description: String,
+    additionalInstructions: String,
+    department: String,
+    priority: TaskPriority,
+    deadlineAtMillis: Long,
+    assignees: List<UserProfile>,
+    team: Team?,
+    attachmentLinks: List<String>,
+    selectedUnit: OrgUnit? = null,
+    scheduledStartAtMillis: Long? = null,
+    estimatedDurationMinutes: Int = 0,
+  ): Result<TaskCreationOutcome> {
     require(organizationId.isNotBlank()) { "Select or create an organization first." }
     val cleanTitle = title.trim().take(150)
     require(cleanTitle.isNotEmpty()) { "Task title is required." }
-    require(assignees.isNotEmpty()) { "Select at least one employee or team." }
+    require(assignees.isNotEmpty() || team != null) { "Select at least one employee or team." }
 
     var path = "organizations/$organizationId/$COL_TASKS"
     return try {
@@ -1210,24 +1730,41 @@ class FunscholarRepository(
       }.distinct().take(20)
       val viewerUids = (assignedIds + managerUids + actorUid).distinct().take(80)
       val deadlineTs = Timestamp(deadlineAtMillis / 1000, ((deadlineAtMillis % 1000) * 1_000_000).toInt())
+      val scheduledStartTs = scheduledStartAtMillis?.let {
+        Timestamp(it / 1000, ((it % 1000) * 1_000_000).toInt())
+      }
+      val unitId = selectedUnit?.unitId?.ifBlank { selectedUnit.id }.orEmpty()
+      val unitName = selectedUnit?.unitName.orEmpty()
+      val unitPath = selectedUnit?.unitPath.orEmpty()
+      val unitHierarchyIds = selectedUnit?.unitHierarchyIds.orEmpty().ifEmpty {
+        if (unitId.isNotBlank()) listOf(unitId) else emptyList()
+      }
+      val cleanDept = department.trim().ifBlank { "Operations" }.take(80)
+      val deptId = "dept_${cleanDept.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "ops" }}"
 
       val taskRef = orgCol(organizationId, COL_TASKS).document(taskId)
-      val taskPayload = mapOf(
+      val taskPayload = mutableMapOf<String, Any>(
         "organizationId" to organizationId,
         "taskCode" to taskCode,
         "title" to cleanTitle,
         "description" to description.trim().take(4000),
         "additionalInstructions" to additionalInstructions.trim().take(2000),
+        "unitId" to unitId,
+        "unitName" to unitName.take(120),
+        "unitPath" to unitPath.take(500),
+        "unitHierarchyIds" to unitHierarchyIds,
+        "departmentId" to deptId,
         "createdBy" to actorUid,
         "createdByName" to actorProfile.name.ifBlank { "Manager" }.take(100),
         "assignedEmployeeIds" to assignedIds,
         "assignedEmployeeNames" to assignedNames,
         "teamId" to (team?.id ?: ""),
         "teamName" to (team?.name ?: "").take(80),
-        "department" to department.trim().ifBlank { "Operations" }.take(80),
+        "department" to cleanDept,
         "priority" to priority.name,
         "status" to TaskStatus.ASSIGNED.name,
         "deadlineAt" to deadlineTs,
+        "estimatedDurationMinutes" to estimatedDurationMinutes.coerceAtLeast(0),
         "completionRemarks" to "",
         "attachmentLinks" to attachmentLinks.take(20),
         "evidenceLinks" to emptyList<String>(),
@@ -1236,6 +1773,9 @@ class FunscholarRepository(
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp(),
       )
+      if (scheduledStartTs != null) {
+        taskPayload["scheduledStartAt"] = scheduledStartTs
+      }
 
       val batch = db.batch()
       batch.set(taskRef, taskPayload)
@@ -1245,7 +1785,9 @@ class FunscholarRepository(
         organizationId = organizationId,
         taskCode = taskCode,
         title = cleanTitle,
-        department = department,
+        department = cleanDept,
+        unitId = unitId,
+        unitName = unitName,
         priority = priority.name,
       )
 
@@ -1255,31 +1797,39 @@ class FunscholarRepository(
         val assignmentRef = orgCol(organizationId, COL_TASK_ASSIGNMENTS).document(assignmentId)
         val mgrId = emp.reportingManagerId.ifBlank { team?.leaderId ?: actorUid }
         val assignViewerUids = (listOf(actorUid, empUid, mgrId) + managerUids).distinct().take(80)
+        val assignUnitId = unitId.ifBlank { emp.primaryUnitId }
+        val assignUnitName = unitName.ifBlank { emp.primaryUnitName }
+        val assignHierarchy = unitHierarchyIds.ifEmpty { emp.unitHierarchyIds }
 
-        batch.set(
-          assignmentRef,
-          mapOf(
-            "organizationId" to organizationId,
-            "taskId" to taskId,
-            "taskCode" to taskCode,
-            "taskTitle" to cleanTitle,
-            "department" to department.trim().ifBlank { "Operations" }.take(80),
-            "priority" to priority.name,
-            "employeeId" to empUid,
-            "employeeName" to emp.name.take(100),
-            "employeeWhatsapp" to emp.whatsappNumber,
-            "managerId" to mgrId,
-            "createdBy" to actorUid,
-            "status" to TaskStatus.ASSIGNED.name,
-            "employeeRemarks" to "",
-            "reviewRemarks" to "",
-            "evidenceLinks" to emptyList<String>(),
-            "viewerUids" to assignViewerUids,
-            "deadlineAt" to deadlineTs,
-            "createdAt" to FieldValue.serverTimestamp(),
-            "updatedAt" to FieldValue.serverTimestamp(),
-          ),
+        val assignPayload = mutableMapOf<String, Any>(
+          "organizationId" to organizationId,
+          "taskId" to taskId,
+          "taskCode" to taskCode,
+          "taskTitle" to cleanTitle,
+          "department" to cleanDept,
+          "unitId" to assignUnitId,
+          "unitName" to assignUnitName.take(120),
+          "unitHierarchyIds" to assignHierarchy,
+          "priority" to priority.name,
+          "employeeId" to empUid,
+          "employeeName" to emp.name.take(100),
+          "employeeWhatsapp" to emp.whatsappNumber,
+          "managerId" to mgrId,
+          "createdBy" to actorUid,
+          "status" to TaskStatus.ASSIGNED.name,
+          "employeeRemarks" to "",
+          "reviewRemarks" to "",
+          "evidenceLinks" to emptyList<String>(),
+          "viewerUids" to assignViewerUids,
+          "deadlineAt" to deadlineTs,
+          "estimatedDurationMinutes" to estimatedDurationMinutes.coerceAtLeast(0),
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
         )
+        if (scheduledStartTs != null) {
+          assignPayload["scheduledStartAt"] = scheduledStartTs
+        }
+        batch.set(assignmentRef, assignPayload)
       }
 
       val eventRef = orgCol(organizationId, COL_TASK_EVENTS).document("evt_${UUID.randomUUID().toString().replace("-", "").take(12)}")
@@ -1302,17 +1852,37 @@ class FunscholarRepository(
 
       val waRuntime = runCatching { getBackendRuntimeConfig(organizationId) }.getOrNull()
       val shouldAutoSend = waRuntime?.autoSendOnTaskAssign ?: true
+      val assigneeSummary = assignedNames.firstOrNull()?.let { first ->
+        if (assignedNames.size > 1) "$first +${assignedNames.size - 1} others" else first
+      } ?: team?.name ?: "Unassigned"
+      var waSent = false
+      var waLabel: String
+      var waDetails: String
+
       if (!shouldAutoSend) {
         batch.commit().await()
+        waLabel = "WhatsApp Auto-Send Disabled"
+        waDetails = "Task saved. WhatsApp notification was skipped based on your settings."
       } else if (waRuntime != null && waRuntime.backendUrl.isNotBlank()) {
         batch.commit().await()
-        val notifyRes = backendClient.notifyTaskAssignments(
+        val notifyRes = backendClient.notifyTaskAssignmentsDetailed(
           backendUrl = waRuntime.backendUrl,
           idToken = waRuntime.idToken,
           taskId = taskId,
           organizationId = organizationId,
         )
-        if (notifyRes.isFailure) {
+        if (notifyRes.isSuccess) {
+          val nr = notifyRes.getOrThrow()
+          waSent = nr.ok && nr.sentCount > 0 && nr.mode.equals("LIVE", ignoreCase = true)
+          waLabel = when {
+            waSent && nr.failedCount == 0 -> "WhatsApp Notification Sent"
+            nr.sentCount > 0 && nr.failedCount > 0 -> "Partially Sent (${nr.sentCount} sent, ${nr.failedCount} failed)"
+            nr.mode.equals("LIVE", ignoreCase = true) -> "WhatsApp Status: ${nr.deliveryStatus}"
+            else -> "Logged in Mock Mode"
+          }
+          waDetails = nr.summary
+        } else {
+          val reason = notifyRes.exceptionOrNull()?.localizedMessage ?: "Backend unreachable"
           logLocalFallbackNotifications(
             organizationId = organizationId,
             distinctAssignees = distinctAssignees,
@@ -1322,8 +1892,11 @@ class FunscholarRepository(
             actorUid = actorUid,
             managerUids = managerUids,
             teamLeaderId = team?.leaderId,
-            overrideError = "Backend notify failed (${notifyRes.exceptionOrNull()?.localizedMessage}); fallback mock logged.",
+            overrideError = "Backend notify failed ($reason); fallback mock logged.",
           )
+          waSent = false
+          waLabel = "WhatsApp Not Sent"
+          waDetails = "Task saved. WhatsApp dispatch could not complete ($reason)."
         }
       } else {
         distinctAssignees.forEach { emp ->
@@ -1365,9 +1938,21 @@ class FunscholarRepository(
           )
         }
         batch.commit().await()
+        waSent = false
+        waLabel = "WhatsApp Mock Mode"
+        waDetails = "Task saved and logged locally. Connect Cloud Run WhatsApp backend in Settings for live delivery."
       }
       markSaved()
-      Result.success(taskCode)
+      Result.success(
+        TaskCreationOutcome(
+          taskCode = taskCode,
+          taskTitle = cleanTitle,
+          assigneeSummary = assigneeSummary,
+          whatsappSent = waSent,
+          whatsappStatusLabel = waLabel,
+          whatsappDetails = waDetails,
+        ),
+      )
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -2391,6 +2976,9 @@ class FunscholarRepository(
     organizationId: String,
     existingDepartments: List<String>,
     newDepartment: String,
+    departmentCode: String = "",
+    unitId: String = "",
+    unitName: String = "",
   ): Result<Unit> {
     require(organizationId.isNotBlank()) { "Select or create an organization first." }
     val clean = newDepartment.trim().take(80)
@@ -2404,6 +2992,9 @@ class FunscholarRepository(
       markSaving()
       val updated = (existingDepartments + clean).distinct().take(40)
       val deptSlug = "dept_${clean.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "dept" }}"
+      val cleanCode = departmentCode.trim().ifBlank {
+        clean.take(6).uppercase().replace(Regex("[^A-Z0-9]"), "")
+      }.take(40)
 
       val batch = db.batch()
       batch.set(
@@ -2418,15 +3009,18 @@ class FunscholarRepository(
       )
       batch.set(
         orgCol(organizationId, COL_DEPARTMENTS).document(deptSlug),
-        mapOf(
-          "departmentId" to deptSlug,
-          "organizationId" to organizationId,
-          "name" to clean,
-          "active" to true,
-          "createdBy" to actorUid,
-          "createdAt" to FieldValue.serverTimestamp(),
-          "updatedAt" to FieldValue.serverTimestamp(),
-        ),
+        buildMap<String, Any> {
+          put("departmentId", deptSlug)
+          put("organizationId", organizationId)
+          put("name", clean)
+          put("departmentCode", cleanCode)
+          if (unitId.isNotBlank()) put("unitId", unitId.trim())
+          if (unitName.isNotBlank()) put("unitName", unitName.trim().take(120))
+          put("active", true)
+          put("createdBy", actorUid)
+          put("createdAt", FieldValue.serverTimestamp())
+          put("updatedAt", FieldValue.serverTimestamp())
+        },
       )
       batch.commit().await()
       markSaved()
@@ -2438,6 +3032,110 @@ class FunscholarRepository(
       handleFirestoreError(e, OperationType.WRITE, path)
       Result.failure(e)
     }
+  }
+
+  suspend fun fetchOperationalReportSummary(
+    organizationId: String,
+    tasks: List<TaskItem>,
+    users: List<UserProfile>,
+    waMessages: List<WhatsappMessageLog>,
+    unitIdFilter: String = "",
+    departmentFilter: String = "",
+  ): OperationalReportSummary {
+    val runtime = runCatching { getBackendRuntimeConfig(organizationId) }.getOrNull()
+    if (runtime != null && runtime.backendUrl.isNotBlank() && runtime.idToken.isNotBlank()) {
+      val res = backendClient.getOperationalReportSummary(
+        backendUrl = runtime.backendUrl,
+        idToken = runtime.idToken,
+        orgId = organizationId,
+        unitIdFilter = unitIdFilter,
+        departmentFilter = departmentFilter,
+      )
+      if (res.isSuccess) return res.getOrThrow()
+    }
+
+    val filteredTasks = tasks.filter { t ->
+      val unitMatch = unitIdFilter.isBlank() ||
+        t.unitId == unitIdFilter ||
+        unitIdFilter in t.unitHierarchyIds
+      val deptMatch = departmentFilter.isBlank() ||
+        t.department.equals(departmentFilter, ignoreCase = true)
+      unitMatch && deptMatch
+    }
+    var assigned = 0
+    var accepted = 0
+    var inProgress = 0
+    var blocked = 0
+    var completed = 0
+    var overdue = 0
+    var pendingApproval = 0
+    var totalDurationMins = 0L
+    var durationCount = 0
+
+    val byDept = linkedMapOf<String, Triple<Int, Int, Int>>()
+    val byUnit = linkedMapOf<String, Pair<String, Triple<Int, Int, Int>>>()
+    val byEmp = linkedMapOf<String, Pair<String, Triple<Int, Int, Int>>>()
+
+    filteredTasks.forEach { t ->
+      when (t.statusEnum) {
+        TaskStatus.ASSIGNED -> assigned++
+        TaskStatus.ACCEPTED -> accepted++
+        TaskStatus.IN_PROGRESS -> inProgress++
+        TaskStatus.BLOCKED -> blocked++
+        TaskStatus.COMPLETION_SUBMITTED -> pendingApproval++
+        TaskStatus.COMPLETED, TaskStatus.APPROVED -> {
+          completed++
+          val cAt = t.createdAt?.toDate()?.time ?: 0L
+          val dAt = t.completedAt?.toDate()?.time ?: 0L
+          if (cAt > 0L && dAt > cAt) {
+            totalDurationMins += (dAt - cAt) / 60000L
+            durationCount++
+          }
+        }
+        else -> Unit
+      }
+      val isOver = t.isOverdue()
+      if (isOver) overdue++
+      val isDone = t.statusEnum == TaskStatus.COMPLETED || t.statusEnum == TaskStatus.APPROVED
+
+      val dKey = t.department.ifBlank { "General" }
+      val prevD = byDept[dKey] ?: Triple(0, 0, 0)
+      byDept[dKey] = Triple(prevD.first + 1, prevD.second + if (isDone) 1 else 0, prevD.third + if (isOver) 1 else 0)
+
+      val uKey = t.unitId.ifBlank { "org_root" }
+      val prevU = byUnit[uKey] ?: (t.unitName.ifBlank { "Organisation Root" } to Triple(0, 0, 0))
+      val prevUC = prevU.second
+      byUnit[uKey] = prevU.first to Triple(prevUC.first + 1, prevUC.second + if (isDone) 1 else 0, prevUC.third + if (isOver) 1 else 0)
+
+      t.assignedEmployeeIds.forEachIndexed { idx, eid ->
+        val eName = t.assignedEmployeeNames.getOrNull(idx) ?: eid
+        val prevE = byEmp[eid] ?: (eName to Triple(0, 0, 0))
+        val prevEC = prevE.second
+        byEmp[eid] = prevE.first to Triple(prevEC.first + 1, prevEC.second + if (isDone) 1 else 0, prevEC.third + if (isOver) 1 else 0)
+      }
+    }
+
+    val scopedEmployees = users.count { u ->
+      unitIdFilter.isBlank() || u.primaryUnitId == unitIdFilter || unitIdFilter in u.unitHierarchyIds
+    }
+
+    return OperationalReportSummary(
+      organizationId = organizationId,
+      employeeCount = scopedEmployees,
+      totalTasks = filteredTasks.size,
+      assignedCount = assigned,
+      acceptedCount = accepted,
+      inProgressCount = inProgress,
+      blockedCount = blocked,
+      completedCount = completed,
+      overdueCount = overdue,
+      pendingApprovalCount = pendingApproval,
+      averageCompletionMinutes = if (durationCount > 0) (totalDurationMins / durationCount).toInt() else 0,
+      whatsappDeliveryFailures = waMessages.count { it.deliveryStatus.startsWith("FAILED") },
+      byDepartment = byDept.map { (k, v) -> DepartmentMetricBreakdown(k, v.first, v.second, v.third) },
+      byUnit = byUnit.map { (k, v) -> UnitMetricBreakdown(k, v.first, v.second.first, v.second.second, v.second.third) },
+      byEmployee = byEmp.map { (k, v) -> EmployeeMetricBreakdown(k, v.first, v.second.first, v.second.second, v.second.third) },
+    )
   }
 
   // --- FIREBASE STORAGE UPLOAD ---
@@ -2506,6 +3204,7 @@ class FunscholarRepository(
     const val COL_INVITATIONS = "invitations"
     const val COL_SUBSCRIPTIONS = "subscriptions"
     const val COL_EMPLOYEES = "employees"
+    const val COL_ORG_UNITS = "orgUnits"
     const val COL_DEPARTMENTS = "departments"
     const val COL_ROUTING_RULES = "routingRules"
     const val COL_INTEGRATION_SETTINGS = "integrationSettings"

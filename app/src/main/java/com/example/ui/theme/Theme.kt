@@ -11,10 +11,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 private val LightColorScheme = lightColorScheme(
-  primary = CobaltPrimary,
+  primary = CorporateBlue,
   onPrimary = Color.White,
-  primaryContainer = CobaltContainer,
-  onPrimaryContainer = OnCobaltContainer,
+  primaryContainer = CorporateBlueContainer,
+  onPrimaryContainer = OnCorporateBlueContainer,
   secondary = SkySecondary,
   onSecondary = Color.White,
   secondaryContainer = SkyContainer,
@@ -31,47 +31,47 @@ private val LightColorScheme = lightColorScheme(
   onSurfaceVariant = InkSecondary,
   outline = OutlineBorder,
   outlineVariant = OutlineSubtle,
-  error = StatusDanger,
+  error = StatusOverdue,
   onError = Color.White,
-  errorContainer = StatusDangerContainer,
-  onErrorContainer = StatusDanger,
+  errorContainer = StatusOverdueContainer,
+  onErrorContainer = StatusOverdue,
 )
 
 private val DarkColorScheme = darkColorScheme(
   primary = DarkCobaltPrimary,
-  onPrimary = Color(0xFF001C55),
+  onPrimary = Color(0xFF08204D),
   primaryContainer = DarkCobaltContainer,
-  onPrimaryContainer = Color(0xFFD6E4FF),
+  onPrimaryContainer = Color(0xFFDBEAFE),
   secondary = SkySecondary,
   onSecondary = Color(0xFF00254D),
   secondaryContainer = Color(0xFF0C3B6E),
   onSecondaryContainer = Color(0xFFD1E9FF),
-  tertiary = Color(0xFF98A2B3),
+  tertiary = Color(0xFF94A3B8),
   background = DarkSurfaceCanvas,
-  onBackground = Color(0xFFF2F4F7),
+  onBackground = Color(0xFFF1F5F9),
   surface = DarkSurfaceCard,
-  onSurface = Color(0xFFF2F4F7),
+  onSurface = Color(0xFFF1F5F9),
   surfaceVariant = DarkSurfaceElevated,
-  onSurfaceVariant = Color(0xFFD0D5DD),
-  outline = Color(0xFF344054),
-  outlineVariant = Color(0xFF1D2939),
-  error = Color(0xFFF97066),
-  onError = Color(0xFF550600),
-  errorContainer = Color(0xFF55160C),
-  onErrorContainer = Color(0xFFFECDCA),
+  onSurfaceVariant = Color(0xFFCBD5E1),
+  outline = Color(0xFF334155),
+  outlineVariant = Color(0xFF1E293B),
+  error = Color(0xFFF87171),
+  onError = Color(0xFF450A0A),
+  errorContainer = Color(0xFF7F1D1D),
+  onErrorContainer = Color(0xFFFEE2E2),
 )
 
 val AppShapes = Shapes(
   extraSmall = RoundedCornerShape(6.dp),
   small = RoundedCornerShape(10.dp),
-  medium = RoundedCornerShape(16.dp),
-  large = RoundedCornerShape(20.dp),
+  medium = RoundedCornerShape(14.dp),
+  large = RoundedCornerShape(18.dp),
   extraLarge = RoundedCornerShape(24.dp),
 )
 
 @Composable
 fun FunscholarTheme(
-  darkTheme: Boolean = isSystemInDarkTheme(),
+  darkTheme: Boolean = false,
   content: @Composable () -> Unit,
 ) {
   val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme

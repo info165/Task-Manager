@@ -757,6 +757,8 @@ export async function createOrganizationInvitation(params: {
   whatsappNumber?: string;
   role: TenantRole;
   department: string;
+  primaryUnitId?: string;
+  primaryUnitName?: string;
 }): Promise<{ invitationId: string }> {
   const { db, organizationId, organizationName } = params;
   const invitationId = `inv_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`;
@@ -773,6 +775,8 @@ export async function createOrganizationInvitation(params: {
     role: params.role,
     departmentId: slugifyId(params.department || "operations"),
     department: params.department.trim().slice(0, 80) || "Operations",
+    primaryUnitId: (params.primaryUnitId || "").trim().slice(0, 128),
+    primaryUnitName: (params.primaryUnitName || "").trim().slice(0, 120),
     status: "PENDING",
     invitedBy: params.actorUid,
     invitedByName: params.actorName || params.actorEmail,

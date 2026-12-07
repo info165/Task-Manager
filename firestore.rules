@@ -91,10 +91,46 @@ service cloud.firestore {
                'PLATFORM_SUPER_ADMIN',
                'ORGANIZATION_OWNER',
                'ORGANIZATION_ADMIN',
+               'ZONE_ADMIN',
+               'DIVISION_ADMIN',
                'DEPARTMENT_HEAD',
+               'UNIT_IN_CHARGE',
                'MANAGER',
                'ADMIN'
              ];
+    }
+
+    function isScopedBranchRole(role) {
+      return role in ['ZONE_ADMIN', 'DIVISION_ADMIN', 'UNIT_IN_CHARGE'];
+    }
+
+    function hasUnitScopeAccess(m, targetUnitId, targetHierarchyIds) {
+      return ('authorizedUnitIds' in m && m.authorizedUnitIds is list && (
+          (targetUnitId != '' && targetUnitId in m.authorizedUnitIds) ||
+          (targetHierarchyIds is list && targetHierarchyIds.hasAny(m.authorizedUnitIds))
+        )) ||
+        ('primaryUnitId' in m && m.primaryUnitId is string && m.primaryUnitId != '' && (
+          targetUnitId == m.primaryUnitId ||
+          (targetHierarchyIds is list && m.primaryUnitId in targetHierarchyIds)
+        ));
+    }
+
+    function isOrgUnitScopeManager(orgId, targetUnitId, targetHierarchyIds) {
+      return exists(membershipDocPath(orgId)) &&
+        isManagerMembershipData(get(membershipDocPath(orgId)).data) &&
+        hasUnitScopeAccess(get(membershipDocPath(orgId)).data, targetUnitId, targetHierarchyIds);
+    }
+
+    function isOrgScopedTaskVisible(orgId, data) {
+      return isOrgAdmin(orgId) ||
+        request.auth.uid in data.viewerUids ||
+        (exists(membershipDocPath(orgId)) &&
+          isScopedBranchRole(get(membershipDocPath(orgId)).data.role) &&
+          hasUnitScopeAccess(
+            get(membershipDocPath(orgId)).data,
+            ('unitId' in data ? data.unitId : ''),
+            ('unitHierarchyIds' in data ? data.unitHierarchyIds : [])
+          ));
     }
 
     function isActiveOrgMember(orgId) {
@@ -183,7 +219,10 @@ service cloud.firestore {
         'PLATFORM_SUPER_ADMIN',
         'ORGANIZATION_OWNER',
         'ORGANIZATION_ADMIN',
+        'ZONE_ADMIN',
+        'DIVISION_ADMIN',
         'DEPARTMENT_HEAD',
+        'UNIT_IN_CHARGE',
         'MANAGER',
         'EMPLOYEE'
       ];
@@ -193,7 +232,10 @@ service cloud.firestore {
       return role in [
         'ORGANIZATION_OWNER',
         'ORGANIZATION_ADMIN',
+        'ZONE_ADMIN',
+        'DIVISION_ADMIN',
         'DEPARTMENT_HEAD',
+        'UNIT_IN_CHARGE',
         'MANAGER',
         'EMPLOYEE'
       ];
@@ -293,6 +335,9 @@ service cloud.firestore {
              data.keys().hasOnly([
                'organizationId', 'name', 'slug', 'planTier', 'status',
                'ownerUserId', 'bootstrapped', 'defaultDepartments',
+               'orgType', 'logoUrl', 'hierarchyTemplate', 'hierarchyLevels',
+               'onboardingProgress', 'maxEmployees', 'whatsappEnabled',
+               'voiceAiEnabled', 'billingEmail',
                'createdBy', 'createdAt', 'updatedAt'
              ]) &&
              isValidId(data.organizationId) &&
@@ -303,6 +348,15 @@ service cloud.firestore {
              isValidId(data.ownerUserId) &&
              (!('bootstrapped' in data) || data.bootstrapped is bool) &&
              (!('defaultDepartments' in data) || isValidStringList(data.defaultDepartments, 40)) &&
+             (!('orgType' in data) || data.orgType in ['CORPORATE', 'RAILWAY_GOVERNMENT', 'MANUFACTURING', 'EDUCATION', 'SERVICES', 'CUSTOM']) &&
+             (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 500)) &&
+             (!('hierarchyTemplate' in data) || (data.hierarchyTemplate is string && data.hierarchyTemplate.size() <= 80)) &&
+             (!('hierarchyLevels' in data) || (data.hierarchyLevels is list && data.hierarchyLevels.size() <= 20)) &&
+             (!('onboardingProgress' in data) || data.onboardingProgress is map) &&
+             (!('maxEmployees' in data) || (data.maxEmployees is int && data.maxEmployees >= 1 && data.maxEmployees <= 100000)) &&
+             (!('whatsappEnabled' in data) || data.whatsappEnabled is bool) &&
+             (!('voiceAiEnabled' in data) || data.voiceAiEnabled is bool) &&
+             (!('billingEmail' in data) || (data.billingEmail is string && data.billingEmail.size() <= 150)) &&
              isValidId(data.createdBy) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -316,6 +370,7 @@ service cloud.firestore {
              data.keys().hasOnly([
                'membershipId', 'organizationId', 'organizationName', 'userId',
                'email', 'displayName', 'role', 'departmentId', 'department',
+               'departmentIds', 'primaryUnitId', 'primaryUnitName', 'unitPath', 'authorizedUnitIds',
                'reportingManagerId', 'reportingManagerName', 'managerUids',
                'active', 'invitedBy', 'invitationId', 'joinedAt', 'createdAt', 'updatedAt'
              ]) &&
@@ -328,6 +383,11 @@ service cloud.firestore {
              isValidOrgCreatableRole(data.role) &&
              (!('departmentId' in data) || (data.departmentId is string && data.departmentId.size() <= 128)) &&
              data.department is string && data.department.size() <= 80 &&
+             (!('departmentIds' in data) || isValidStringList(data.departmentIds, 30)) &&
+             (!('primaryUnitId' in data) || (data.primaryUnitId is string && data.primaryUnitId.size() <= 128)) &&
+             (!('primaryUnitName' in data) || (data.primaryUnitName is string && data.primaryUnitName.size() <= 120)) &&
+             (!('unitPath' in data) || (data.unitPath is string && data.unitPath.size() <= 500)) &&
+             (!('authorizedUnitIds' in data) || isValidStringList(data.authorizedUnitIds, 50)) &&
              (!('reportingManagerId' in data) || (data.reportingManagerId is string && data.reportingManagerId.size() <= 128)) &&
              (!('reportingManagerName' in data) || (data.reportingManagerName is string && data.reportingManagerName.size() <= 100)) &&
              (!('managerUids' in data) || isValidStringList(data.managerUids, 20)) &&
@@ -346,7 +406,9 @@ service cloud.firestore {
              ]) &&
              data.keys().hasOnly([
                'userId', 'organizationId', 'email', 'displayName', 'role',
-               'departmentId', 'department', 'reportingManagerId', 'reportingManagerName',
+               'departmentId', 'department', 'departmentIds',
+               'primaryUnitId', 'primaryUnitName', 'unitPath', 'authorizedUnitIds',
+               'reportingManagerId', 'reportingManagerName',
                'managerUids', 'active', 'createdBy', 'createdAt', 'updatedAt'
              ]) &&
              isValidId(data.userId) &&
@@ -356,6 +418,11 @@ service cloud.firestore {
              isValidOrgCreatableRole(data.role) &&
              (!('departmentId' in data) || (data.departmentId is string && data.departmentId.size() <= 128)) &&
              data.department is string && data.department.size() <= 80 &&
+             (!('departmentIds' in data) || isValidStringList(data.departmentIds, 30)) &&
+             (!('primaryUnitId' in data) || (data.primaryUnitId is string && data.primaryUnitId.size() <= 128)) &&
+             (!('primaryUnitName' in data) || (data.primaryUnitName is string && data.primaryUnitName.size() <= 120)) &&
+             (!('unitPath' in data) || (data.unitPath is string && data.unitPath.size() <= 500)) &&
+             (!('authorizedUnitIds' in data) || isValidStringList(data.authorizedUnitIds, 50)) &&
              (!('reportingManagerId' in data) || (data.reportingManagerId is string && data.reportingManagerId.size() <= 128)) &&
              (!('reportingManagerName' in data) || (data.reportingManagerName is string && data.reportingManagerName.size() <= 100)) &&
              (!('managerUids' in data) || isValidStringList(data.managerUids, 20)) &&
@@ -372,7 +439,8 @@ service cloud.firestore {
              ]) &&
              data.keys().hasOnly([
                'invitationId', 'organizationId', 'organizationName', 'email', 'name',
-               'whatsappNumber', 'role', 'departmentId', 'department', 'status',
+               'whatsappNumber', 'role', 'departmentId', 'department',
+               'primaryUnitId', 'primaryUnitName', 'status',
                'invitedBy', 'invitedByName', 'acceptedByUserId', 'createdAt', 'updatedAt', 'expiresAt'
              ]) &&
              isValidId(data.invitationId) &&
@@ -384,6 +452,8 @@ service cloud.firestore {
              isValidOrgCreatableRole(data.role) &&
              (!('departmentId' in data) || (data.departmentId is string && data.departmentId.size() <= 128)) &&
              data.department is string && data.department.size() >= 1 && data.department.size() <= 80 &&
+             (!('primaryUnitId' in data) || (data.primaryUnitId is string && data.primaryUnitId.size() <= 128)) &&
+             (!('primaryUnitName' in data) || (data.primaryUnitName is string && data.primaryUnitName.size() <= 120)) &&
              data.status in ['PENDING', 'ACCEPTED', 'REVOKED', 'EXPIRED'] &&
              isValidId(data.invitedBy) &&
              data.invitedByName is string && data.invitedByName.size() <= 100 &&
@@ -440,7 +510,9 @@ service cloud.firestore {
              ]) &&
              data.keys().hasOnly([
                'employeeId', 'organizationId', 'userId', 'employeeCode', 'fullName', 'email',
-               'mobileNumber', 'whatsappNumber', 'departmentId', 'department', 'designation', 'skills',
+               'mobileNumber', 'whatsappNumber', 'departmentId', 'department', 'departmentIds',
+               'primaryUnitId', 'primaryUnitName', 'unitPath', 'unitIds', 'unitHierarchyIds',
+               'operationalLocation', 'designation', 'skills',
                'role', 'tenantRole', 'reportingManagerId', 'reportingManagerName', 'managerUids',
                'teamIds', 'active', 'availabilityStatus', 'currentOpenTaskCount',
                'preferredLanguage', 'whatsappNotificationConsent',
@@ -456,6 +528,13 @@ service cloud.firestore {
              isValidE164OrEmpty(data.whatsappNumber) &&
              (!('departmentId' in data) || (data.departmentId is string && data.departmentId.size() <= 128)) &&
              data.department is string && data.department.size() >= 1 && data.department.size() <= 80 &&
+             (!('departmentIds' in data) || isValidStringList(data.departmentIds, 30)) &&
+             (!('primaryUnitId' in data) || (data.primaryUnitId is string && data.primaryUnitId.size() <= 128)) &&
+             (!('primaryUnitName' in data) || (data.primaryUnitName is string && data.primaryUnitName.size() <= 120)) &&
+             (!('unitPath' in data) || (data.unitPath is string && data.unitPath.size() <= 500)) &&
+             (!('unitIds' in data) || isValidStringList(data.unitIds, 30)) &&
+             (!('unitHierarchyIds' in data) || isValidStringList(data.unitHierarchyIds, 20)) &&
+             (!('operationalLocation' in data) || (data.operationalLocation is string && data.operationalLocation.size() <= 150)) &&
              (!('designation' in data) || (data.designation is string && data.designation.size() <= 80)) &&
              (!('skills' in data) || isValidStringList(data.skills, 30)) &&
              (!('role' in data) || isValidLegacyRole(data.role)) &&
@@ -477,16 +556,53 @@ service cloud.firestore {
     function isValidDepartment(data, expectedOrgId) {
       return data.keys().hasAll(['departmentId', 'name', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
              data.keys().hasOnly([
-               'departmentId', 'organizationId', 'name', 'description',
-               'headUserId', 'active', 'createdBy', 'createdAt', 'updatedAt'
+               'departmentId', 'organizationId', 'name', 'departmentCode', 'description',
+               'unitId', 'unitName', 'headUserId', 'active', 'createdBy', 'createdAt', 'updatedAt'
              ]) &&
              (expectedOrgId == '' || (!('organizationId' in data) || data.organizationId == expectedOrgId)) &&
              data.departmentId is string && data.departmentId.size() >= 1 && data.departmentId.size() <= 128 &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             (!('departmentCode' in data) || (data.departmentCode is string && data.departmentCode.size() <= 40)) &&
              (!('description' in data) || (data.description is string && data.description.size() <= 300)) &&
+             (!('unitId' in data) || (data.unitId is string && data.unitId.size() <= 128)) &&
+             (!('unitName' in data) || (data.unitName is string && data.unitName.size() <= 120)) &&
              (!('headUserId' in data) || (data.headUserId is string && data.headUserId.size() <= 128)) &&
              data.active is bool &&
              data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidOrgUnit(data, expectedOrgId) {
+      return data.keys().hasAll([
+               'unitId', 'organizationId', 'parentUnitId', 'unitType',
+               'unitName', 'unitPath', 'hierarchyDepth', 'hierarchyOrder',
+               'active', 'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'unitId', 'organizationId', 'parentUnitId', 'parentUnitName',
+               'unitType', 'unitName', 'unitCode', 'unitPath', 'unitHierarchyIds',
+               'hierarchyDepth', 'hierarchyOrder', 'headUserId', 'active',
+               'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.unitId) &&
+             data.organizationId == expectedOrgId &&
+             data.parentUnitId is string && data.parentUnitId.size() <= 128 &&
+             (!('parentUnitName' in data) || (data.parentUnitName is string && data.parentUnitName.size() <= 120)) &&
+             data.unitType in [
+               'HEADQUARTERS', 'ZONE', 'REGION', 'DIVISION', 'BRANCH',
+               'DEPARTMENT', 'STATION', 'PLANT', 'CAMPUS', 'WORKSHOP',
+               'DEPOT', 'OPERATIONAL_UNIT', 'TEAM', 'SECTION', 'CUSTOM'
+             ] &&
+             data.unitName is string && data.unitName.size() >= 1 && data.unitName.size() <= 120 &&
+             (!('unitCode' in data) || (data.unitCode is string && data.unitCode.size() <= 40)) &&
+             data.unitPath is string && data.unitPath.size() >= 1 && data.unitPath.size() <= 500 &&
+             (!('unitHierarchyIds' in data) || isValidStringList(data.unitHierarchyIds, 20)) &&
+             data.hierarchyDepth is int && data.hierarchyDepth >= 0 && data.hierarchyDepth <= 15 &&
+             data.hierarchyOrder is int && data.hierarchyOrder >= 0 && data.hierarchyOrder <= 10000 &&
+             (!('headUserId' in data) || (data.headUserId is string && data.headUserId.size() <= 128)) &&
+             data.active is bool &&
+             isValidId(data.createdBy) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -551,6 +667,8 @@ service cloud.firestore {
              data.keys().hasOnly([
                'organizationId', 'taskCode', 'title', 'description', 'additionalInstructions',
                'requiredDesignation', 'requiredSkills', 'location',
+               'unitId', 'unitName', 'unitPath', 'unitHierarchyIds', 'departmentId',
+               'scheduledStartAt', 'estimatedDurationMinutes', 'reportingManagerId',
                'completionEvidenceRequired', 'createdViaVoice', 'voiceDraftId', 'transcript',
                'createdBy', 'createdByName', 'assignedEmployeeIds', 'assignedEmployeeNames',
                'teamId', 'teamName', 'department', 'priority', 'status', 'deadlineAt',
@@ -565,9 +683,17 @@ service cloud.firestore {
              (!('requiredDesignation' in data) || (data.requiredDesignation is string && data.requiredDesignation.size() <= 80)) &&
              (!('requiredSkills' in data) || isValidStringList(data.requiredSkills, 20)) &&
              (!('location' in data) || (data.location is string && data.location.size() <= 150)) &&
+             (!('unitId' in data) || data.unitId is string) &&
+             (!('unitName' in data) || data.unitName is string) &&
+             (!('unitPath' in data) || data.unitPath is string) &&
+             (!('unitHierarchyIds' in data) || data.unitHierarchyIds is list) &&
+             (!('departmentId' in data) || data.departmentId is string) &&
+             (!('scheduledStartAt' in data) || data.scheduledStartAt == null || data.scheduledStartAt is timestamp) &&
+             (!('estimatedDurationMinutes' in data) || data.estimatedDurationMinutes is int) &&
+             (!('reportingManagerId' in data) || data.reportingManagerId is string) &&
              (!('completionEvidenceRequired' in data) || data.completionEvidenceRequired is bool) &&
              (!('createdViaVoice' in data) || data.createdViaVoice is bool) &&
-             (!('voiceDraftId' in data) || (data.voiceDraftId is string && data.voiceDraftId.size() <= 128)) &&
+             (!('voiceDraftId' in data) || data.voiceDraftId is string) &&
              (!('transcript' in data) || (data.transcript is string && data.transcript.size() <= 4000)) &&
              data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
              data.createdByName is string && data.createdByName.size() <= 100 &&
@@ -598,6 +724,7 @@ service cloud.firestore {
              ]) &&
              data.keys().hasOnly([
                'organizationId', 'taskId', 'taskCode', 'taskTitle', 'department', 'priority',
+               'unitId', 'unitName', 'unitHierarchyIds', 'scheduledStartAt', 'estimatedDurationMinutes',
                'employeeId', 'employeeName', 'employeeWhatsapp', 'managerId',
                'createdBy', 'status', 'employeeRemarks', 'reviewRemarks',
                'completionTranscript', 'lastOutgoingMessageId',
@@ -607,29 +734,34 @@ service cloud.firestore {
                'createdAt', 'updatedAt'
              ]) &&
              (expectedOrgId == '' || (!('organizationId' in data) || data.organizationId == expectedOrgId)) &&
-             data.taskId is string && data.taskId.size() >= 1 && data.taskId.size() <= 128 &&
-             data.taskCode is string && data.taskCode.size() >= 3 && data.taskCode.size() <= 40 &&
+             data.taskId is string && data.taskId.size() >= 1 &&
+             data.taskCode is string && data.taskCode.size() >= 3 &&
              data.taskTitle is string && data.taskTitle.size() >= 1 && data.taskTitle.size() <= 150 &&
-             data.department is string && data.department.size() >= 1 && data.department.size() <= 80 &&
+             data.department is string && data.department.size() >= 1 &&
              isValidPriority(data.priority) &&
-             data.employeeId is string && data.employeeId.size() >= 1 && data.employeeId.size() <= 128 &&
+             (!('unitId' in data) || data.unitId is string) &&
+             (!('unitName' in data) || data.unitName is string) &&
+             (!('unitHierarchyIds' in data) || data.unitHierarchyIds is list) &&
+             (!('scheduledStartAt' in data) || data.scheduledStartAt == null || data.scheduledStartAt is timestamp) &&
+             (!('estimatedDurationMinutes' in data) || data.estimatedDurationMinutes is int) &&
+             data.employeeId is string && data.employeeId.size() >= 1 &&
              data.employeeName is string && data.employeeName.size() <= 100 &&
              isValidE164OrEmpty(data.employeeWhatsapp) &&
-             data.managerId is string && data.managerId.size() <= 128 &&
-             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             data.managerId is string &&
+             data.createdBy is string && data.createdBy.size() >= 1 &&
              isValidTaskStatus(data.status) &&
              data.employeeRemarks is string && data.employeeRemarks.size() <= 2000 &&
              data.reviewRemarks is string && data.reviewRemarks.size() <= 2000 &&
-             (!('completionTranscript' in data) || (data.completionTranscript is string && data.completionTranscript.size() <= 4000)) &&
-             (!('lastOutgoingMessageId' in data) || (data.lastOutgoingMessageId is string && data.lastOutgoingMessageId.size() <= 150)) &&
-             isValidStringList(data.evidenceLinks, 20) &&
-             isValidStringList(data.viewerUids, 80) &&
+             (!('completionTranscript' in data) || data.completionTranscript is string) &&
+             (!('lastOutgoingMessageId' in data) || data.lastOutgoingMessageId is string) &&
+             data.evidenceLinks is list && data.evidenceLinks.size() <= 20 &&
+             data.viewerUids is list && data.viewerUids.size() <= 80 &&
              data.deadlineAt is timestamp &&
              (!('acceptedAt' in data) || data.acceptedAt == null || data.acceptedAt is timestamp) &&
              (!('submittedAt' in data) || data.submittedAt == null || data.submittedAt is timestamp) &&
              (!('completedAt' in data) || data.completedAt == null || data.completedAt is timestamp) &&
              (!('lastReminderAt' in data) || data.lastReminderAt == null || data.lastReminderAt is timestamp) &&
-             (!('reminderTypeLastSent' in data) || data.reminderTypeLastSent == null || (data.reminderTypeLastSent is string && data.reminderTypeLastSent.size() <= 40)) &&
+             (!('reminderTypeLastSent' in data) || data.reminderTypeLastSent == null || data.reminderTypeLastSent is string) &&
              (!('reminderCount' in data) || (data.reminderCount is int && data.reminderCount >= 0)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -886,7 +1018,10 @@ service cloud.firestore {
           (isOrgOwner(orgId) &&
            incoming().planTier == existing().planTier &&
            incoming().status == existing().status &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'slug', 'defaultDepartments', 'updatedAt']))
+           incoming().diff(existing()).affectedKeys().hasOnly([
+             'name', 'slug', 'defaultDepartments', 'orgType', 'logoUrl',
+             'hierarchyTemplate', 'hierarchyLevels', 'onboardingProgress', 'updatedAt'
+           ]))
         );
 
       allow delete: if false;
@@ -942,6 +1077,35 @@ service cloud.firestore {
         allow delete: if isValidId(employeeId) && isOrgAdmin(orgId);
       }
 
+      match /orgUnits/{unitId} {
+        allow get: if isValidId(unitId) && isActiveOrgMember(orgId);
+        allow list: if isActiveOrgMember(orgId);
+        allow create: if isValidId(unitId) && isValidOrgUnit(incoming(), orgId) &&
+          incoming().unitId == unitId && (
+            isOrgAdmin(orgId) ||
+            isOrgOwnerInBatch(orgId) ||
+            (incoming().parentUnitId != '' &&
+             isOrgUnitScopeManager(
+               orgId,
+               incoming().parentUnitId,
+               ('unitHierarchyIds' in incoming() ? incoming().unitHierarchyIds : [])
+             ))
+          );
+        allow update: if isValidId(unitId) && isValidOrgUnit(incoming(), orgId) &&
+          incoming().unitId == existing().unitId &&
+          incoming().organizationId == existing().organizationId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt && (
+            isOrgAdmin(orgId) ||
+            isOrgUnitScopeManager(
+              orgId,
+              existing().unitId,
+              ('unitHierarchyIds' in existing() ? existing().unitHierarchyIds : [])
+            )
+          );
+        allow delete: if isValidId(unitId) && isOrgAdmin(orgId);
+      }
+
       match /departments/{deptId} {
         allow get: if isValidId(deptId) && isActiveOrgMember(orgId);
         allow list: if isActiveOrgMember(orgId);
@@ -984,23 +1148,24 @@ service cloud.firestore {
       }
 
       match /tasks/{taskId} {
-        allow get: if isValidId(taskId) && isActiveOrgMember(orgId) && (
-          isOrgAdmin(orgId) ||
-          request.auth.uid in existing().viewerUids
-        );
-        allow list: if isActiveOrgMember(orgId) && (
-          isOrgAdmin(orgId) ||
-          request.auth.uid in existing().viewerUids
-        );
+        allow get: if isValidId(taskId) && isActiveOrgMember(orgId) && isOrgScopedTaskVisible(orgId, existing());
+        allow list: if isActiveOrgMember(orgId) && isOrgScopedTaskVisible(orgId, existing());
         allow create: if isValidId(taskId) && isValidTask(incoming(), orgId) &&
-          incoming().createdBy == request.auth.uid &&
-          isOrgManagerOrAbove(orgId);
+          incoming().createdBy == request.auth.uid && isOrgManagerOrAbove(orgId);
         allow update: if isValidId(taskId) && isValidTask(incoming(), orgId) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           incoming().taskCode == existing().taskCode && (
             isOrgAdmin(orgId) ||
-            (isOrgManagerOrAbove(orgId) && (request.auth.uid in existing().managerUids || existing().createdBy == request.auth.uid)) ||
+            (isOrgManagerOrAbove(orgId) && (
+              request.auth.uid in existing().managerUids ||
+              existing().createdBy == request.auth.uid ||
+              isOrgUnitScopeManager(
+                orgId,
+                ('unitId' in existing() ? existing().unitId : ''),
+                ('unitHierarchyIds' in existing() ? existing().unitHierarchyIds : [])
+              )
+            )) ||
             (isActiveOrgMember(orgId) &&
              request.auth.uid in existing().assignedEmployeeIds &&
              existing().status != 'APPROVED' &&
@@ -1020,12 +1185,22 @@ service cloud.firestore {
         allow get: if isValidId(assignmentId) && isActiveOrgMember(orgId) && (
           isOrgAdmin(orgId) ||
           request.auth.uid == existing().employeeId ||
-          request.auth.uid in existing().viewerUids
+          request.auth.uid in existing().viewerUids ||
+          isOrgUnitScopeManager(
+            orgId,
+            ('unitId' in existing() ? existing().unitId : ''),
+            ('unitHierarchyIds' in existing() ? existing().unitHierarchyIds : [])
+          )
         );
         allow list: if isActiveOrgMember(orgId) && (
           isOrgAdmin(orgId) ||
           request.auth.uid == existing().employeeId ||
-          request.auth.uid in existing().viewerUids
+          request.auth.uid in existing().viewerUids ||
+          isOrgUnitScopeManager(
+            orgId,
+            ('unitId' in existing() ? existing().unitId : ''),
+            ('unitHierarchyIds' in existing() ? existing().unitHierarchyIds : [])
+          )
         );
         allow create: if isValidId(assignmentId) && isValidAssignment(incoming(), orgId) &&
           incoming().createdBy == request.auth.uid &&
@@ -1040,7 +1215,12 @@ service cloud.firestore {
              request.auth.uid != existing().employeeId &&
              (request.auth.uid == existing().managerId ||
               request.auth.uid == existing().createdBy ||
-              request.auth.uid in existing().viewerUids)) ||
+              request.auth.uid in existing().viewerUids ||
+              isOrgUnitScopeManager(
+                orgId,
+                ('unitId' in existing() ? existing().unitId : ''),
+                ('unitHierarchyIds' in existing() ? existing().unitHierarchyIds : [])
+              ))) ||
             (isActiveOrgMember(orgId) &&
              request.auth.uid == existing().employeeId &&
              existing().status != 'APPROVED' &&
@@ -1216,7 +1396,7 @@ service cloud.firestore {
 
     match /subscriptions/{orgId} {
       allow get: if isSignedIn() && isValidId(orgId) && isActiveOrgMember(orgId);
-      allow list: if false;
+      allow list: if isSignedIn() && isPlatformSuperAdmin();
       allow create: if isSignedIn() && isValidId(orgId) && isValidSubscription(incoming(), orgId) && (
         (incoming().planTier == 'FREE' &&
          incoming().status == 'ACTIVE' &&
@@ -1224,7 +1404,8 @@ service cloud.firestore {
         isBootstrappedAdminForOrg(orgId) ||
         isPlatformSuperAdmin()
       );
-      allow update, delete: if false;
+      allow update: if isSignedIn() && isValidId(orgId) && isValidSubscription(incoming(), orgId) && isPlatformSuperAdmin();
+      allow delete: if false;
     }
 
     match /platformSettings/{settingId} {

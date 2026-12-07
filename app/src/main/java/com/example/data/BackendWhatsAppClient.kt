@@ -1,17 +1,31 @@
 package com.example.data
 
 import com.example.model.AvailabilityStatus
+import com.example.model.BulkEmployeeImportResult
+import com.example.model.BulkEmployeeImportRow
+import com.example.model.BulkEmployeeRowResult
+import com.example.model.DepartmentMetricBreakdown
+import com.example.model.EmployeeMetricBreakdown
 import com.example.model.FirestoreDiagnosticsInfo
+import com.example.model.HierarchyLevelConfig
+import com.example.model.HierarchyTemplateSummary
 import com.example.model.IntegrationHealthReport
+import com.example.model.OnboardingProgress
+import com.example.model.OperationalReportSummary
+import com.example.model.OrgType
+import com.example.model.OrgUnit
+import com.example.model.OrgUnitType
 import com.example.model.Organization
 import com.example.model.OrganizationInvitation
 import com.example.model.OrganizationMembership
 import com.example.model.OrganizationsMeResponse
+import com.example.model.PlatformOrganizationSummary
 import com.example.model.RoutingCandidate
 import com.example.model.RoutingRecommendation
 import com.example.model.ServiceHealthNode
 import com.example.model.TaskPriority
 import com.example.model.TenantRole
+import com.example.model.UnitMetricBreakdown
 import com.example.model.VoiceTaskDraftResult
 import com.example.model.VoiceTaskExtraction
 import com.example.model.WhatsappTestDispatchResult
@@ -40,6 +54,15 @@ data class BackendHealthReport(
   val details: String,
   val businessPhoneDisplay: String = "",
   val fullHealth: IntegrationHealthReport? = null,
+)
+
+data class WhatsappTaskNotifyResult(
+  val ok: Boolean,
+  val mode: String,
+  val sentCount: Int,
+  val failedCount: Int,
+  val deliveryStatus: String,
+  val summary: String,
 )
 
 class BackendWhatsAppClient(
@@ -257,6 +280,8 @@ class BackendWhatsAppClient(
     whatsappNumber: String,
     role: TenantRole,
     department: String,
+    primaryUnitId: String = "",
+    primaryUnitName: String = "",
   ): Result<String> = withContext(Dispatchers.IO) {
     runCatching {
       val base = normalizeBaseUrl(backendUrl)
@@ -266,6 +291,8 @@ class BackendWhatsAppClient(
         put("whatsappNumber", whatsappNumber.trim())
         put("role", role.name)
         put("department", department.trim().ifBlank { "Operations" })
+        if (primaryUnitId.isNotBlank()) put("primaryUnitId", primaryUnitId.trim())
+        if (primaryUnitName.isNotBlank()) put("primaryUnitName", primaryUnitName.trim())
       }
       val req = Request.Builder()
         .url("$base/api/organizations/$orgId/invitations")
@@ -278,6 +305,531 @@ class BackendWhatsAppClient(
           throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
         }
         JSONObject(rawBody).optString("invitationId", "")
+      }
+    }
+  }
+
+  suspend fun getHierarchyTemplates(
+    backendUrl: String,
+    idToken: String,
+  ): Result<List<HierarchyTemplateSummary>> = withContext(Dispatchers.IO) {
+    runCatching {
+      val base = normalizeBaseUrl(backendUrl)
+      val req = Request.Builder()
+        .url("$base/api/hierarchy/templates")
+        .get()
+        .withTenantHeaders(idToken, null)
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val rawBody = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
+        }
+        val arr = JSONObject(rawBody).optJSONArray("templates") ?: JSONArray()
+        (0 until arr.length()).mapNotNull { i ->
+          arr.optJSONObject(i)?.let { t ->
+            val lvls = t.optJSONArray("levels") ?: JSONArray()
+            HierarchyTemplateSummary(
+              templateId = t.optString("templateId", ""),
+              name = t.optString("name", ""),
+              orgType = t.optString("orgType", OrgType.CORPORATE.name),
+              description = t.optString("description", ""),
+              levels = (0 until lvls.length()).mapNotNull { j ->
+                lvls.optJSONObject(j)?.let(::parseHierarchyLevel)
+              },
+              departments = t.optJSONArray("departments").toStringList(),
+              unitCount = t.optInt("unitCount", 0),
+            )
+          }
+        }
+      }
+    }
+  }
+
+  suspend fun getOrgUnits(
+    backendUrl: String,
+    idToken: String,
+    orgId: String,
+  ): Result<List<OrgUnit>> = withContext(Dispatchers.IO) {
+    runCatching {
+      val base = normalizeBaseUrl(backendUrl)
+      val req = Request.Builder()
+        .url("$base/api/organizations/$orgId/org-units")
+        .get()
+        .withTenantHeaders(idToken, orgId)
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val rawBody = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
+        }
+        val arr = JSONObject(rawBody).optJSONArray("units") ?: JSONArray()
+        (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let(::parseOrgUnit) }
+      }
+    }
+  }
+
+  suspend fun createOrgUnit(
+    backendUrl: String,
+    idToken: String,
+    orgId: String,
+    parentUnitId: String,
+    unitType: OrgUnitType,
+    unitName: String,
+    unitCode: String,
+    headUserId: String = "",
+    hierarchyOrder: Int = 0,
+  ): Result<OrgUnit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val base = normalizeBaseUrl(backendUrl)
+      val payload = JSONObject().apply {
+        put("parentUnitId", parentUnitId)
+        put("unitType", unitType.name)
+        put("unitName", unitName.trim())
+        put("unitCode", unitCode.trim())
+        put("headUserId", headUserId)
+        put("hierarchyOrder", hierarchyOrder)
+      }
+      val req = Request.Builder()
+        .url("$base/api/organizations/$orgId/org-units")
+        .post(payload.toString().toRequestBody(jsonMedia))
+        .withTenantHeaders(idToken, orgId)
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val rawBody = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
+        }
+        parseOrgUnit(JSONObject(rawBody).getJSONObject("unit"))
+      }
+    }
+  }
+
+  suspend fun saveHierarchyLevels(
+    backendUrl: String,
+    idToken: String,
+    orgId: String,
+    levels: List<HierarchyLevelConfig>,
+  ): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val base = normalizeBaseUrl(backendUrl)
+      val arr = JSONArray().apply {
+        levels.forEach { lvl ->
+          put(
+            JSONObject().apply {
+              put("levelId", lvl.levelId)
+              put("unitType", lvl.unitType)
+              put("label", lvl.label)
+              put("order", lvl.order)
+              put("active", lvl.active)
+            }
+          )
+        }
+      }
+      val payload = JSONObject().put("levels", arr)
+      val req = Request.Builder()
+        .url("$base/api/organizations/$orgId/hierarchy-levels")
+        .put(payload.toString().toRequestBody(jsonMedia))
+        .withTenantHeaders(idToken, orgId)
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val rawBody = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
+        }
+      }
+    }
+  }
+
+  suspend fun applyHierarchyTemplate(
+    backendUrl: String,
+    idToken: String,
+    orgId: String,
+    templateId: String,
+  ): Result<String> = withContext(Dispatchers.IO) {
+    runCatching {
+      val base = normalizeBaseUrl(backendUrl)
+      val payload = JSONObject().put("templateId", templateId)
+      val req = Request.Builder()
+        .url("$base/api/organizations/$orgId/hierarchy/apply-template")
+        .post(payload.toString().toRequestBody(jsonMedia))
+        .withTenantHeaders(idToken, orgId)
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val rawBody = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
+        }
+        val json = JSONObject(rawBody)
+        val units = json.optInt("createdUnits", 0)
+        val depts = json.optInt("createdDepartments", 0)
+        "Applied template ($units units, $depts departments added)."
+      }
+    }
+  }
+
+  suspend fun updateOnboarding(
+    backendUrl: String,
+    idToken: String,
+    orgId: String,
+    progress: OnboardingProgress,
+    orgType: OrgType? = null,
+    logoUrl: String? = null,
+    name: String? = null,
+  ): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val base = normalizeBaseUrl(backendUrl)
+      val payload = JSONObject().apply {
+        if (orgType != null) put("orgType", orgType.name)
+        if (logoUrl != null) put("logoUrl", logoUrl)
+        if (!name.isNullOrBlank()) put("name", name.trim())
+        put(
+          "onboardingProgress",
+          JSONObject().apply {
+            put("currentStep", progress.currentStep)
+            put("completedSteps", JSONArray(progress.completedSteps))
+            put("skippedSteps", JSONArray(progress.skippedSteps))
+            put("isCompleted", progress.isCompleted)
+          }
+        )
+      }
+      val req = Request.Builder()
+        .url("$base/api/organizations/$orgId/onboarding")
+        .put(payload.toString().toRequestBody(jsonMedia))
+        .withTenantHeaders(idToken, orgId)
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val rawBody = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
+        }
+      }
+    }
+  }
+
+  suspend fun bulkImportEmployees(
+    backendUrl: String,
+    idToken: String,
+    orgId: String,
+    rows: List<BulkEmployeeImportRow>,
+    autoCreateMissingUnitsAndDepartments: Boolean = true,
+  ): Result<BulkEmployeeImportResult> = withContext(Dispatchers.IO) {
+    runCatching {
+      val base = normalizeBaseUrl(backendUrl)
+      val rowsArr = JSONArray().apply {
+        rows.forEach { r ->
+          put(
+            JSONObject().apply {
+              put("name", r.name)
+              put("designation", r.designation)
+              put("department", r.department)
+              put("whatsappNumber", r.whatsappNumber)
+              if (r.unit.isNotBlank()) put("unit", r.unit)
+              if (r.division.isNotBlank()) put("division", r.division)
+              if (r.employeeCode.isNotBlank()) put("employeeCode", r.employeeCode)
+              if (r.reportingManager.isNotBlank()) put("reportingManager", r.reportingManager)
+              if (r.email.isNotBlank()) put("email", r.email)
+              if (r.requestedRole.isNotBlank()) put("requestedRole", r.requestedRole)
+            }
+          )
+        }
+      }
+      val payload = JSONObject().apply {
+        put("rows", rowsArr)
+        put("autoCreateMissingUnitsAndDepartments", autoCreateMissingUnitsAndDepartments)
+      }
+      val req = Request.Builder()
+        .url("$base/api/organizations/$orgId/employees/import")
+        .post(payload.toString().toRequestBody(jsonMedia))
+        .withTenantHeaders(idToken, orgId)
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val rawBody = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
+        }
+        val json = JSONObject(rawBody)
+        val resArr = json.optJSONArray("results") ?: JSONArray()
+        BulkEmployeeImportResult(
+          totalRows = json.optInt("totalRows", rows.size),
+          importedCount = json.optInt("importedCount", 0),
+          errorCount = json.optInt("errorCount", 0),
+          createdDepartments = json.optJSONArray("createdDepartments").toStringList(),
+          createdUnits = json.optJSONArray("createdUnits").toStringList(),
+          results = (0 until resArr.length()).mapNotNull { i ->
+            resArr.optJSONObject(i)?.let { r ->
+              BulkEmployeeRowResult(
+                rowIndex = r.optInt("rowIndex", i + 1),
+                name = r.optString("name", ""),
+                status = r.optString("status", "IMPORTED"),
+                assignedRole = r.optString("assignedRole", TenantRole.EMPLOYEE.name),
+                warnings = r.optJSONArray("warnings").toStringList(),
+                error = r.optString("error", ""),
+              )
+            }
+          },
+        )
+      }
+    }
+  }
+
+  suspend fun createManualTask(
+    backendUrl: String,
+    idToken: String,
+    orgId: String,
+    title: String,
+    description: String,
+    additionalInstructions: String,
+    unitId: String,
+    department: String,
+    assignedEmployeeIds: List<String>,
+    teamId: String,
+    priority: TaskPriority,
+    scheduledStartIso: String?,
+    deadlineIso: String,
+    estimatedDurationMinutes: Int,
+    attachmentLinks: List<String>,
+    completionEvidenceRequired: Boolean,
+  ): Result<String> = withContext(Dispatchers.IO) {
+    runCatching {
+      val base = normalizeBaseUrl(backendUrl)
+      val payload = JSONObject().apply {
+        put("title", title.trim())
+        put("description", description.trim())
+        put("additionalInstructions", additionalInstructions.trim())
+        put("unitId", unitId.trim())
+        put("department", department.trim())
+        put("assignedEmployeeIds", JSONArray(assignedEmployeeIds))
+        put("teamId", teamId.trim())
+        put("priority", priority.name)
+        if (!scheduledStartIso.isNullOrBlank()) put("scheduledStartIso", scheduledStartIso)
+        put("deadlineIso", deadlineIso)
+        put("estimatedDurationMinutes", estimatedDurationMinutes)
+        put("attachmentLinks", JSONArray(attachmentLinks))
+        put("completionEvidenceRequired", completionEvidenceRequired)
+      }
+      val req = Request.Builder()
+        .url("$base/api/tasks")
+        .post(payload.toString().toRequestBody(jsonMedia))
+        .withTenantHeaders(idToken, orgId)
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val rawBody = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
+        }
+        JSONObject(rawBody).optString("taskCode", "")
+      }
+    }
+  }
+
+  suspend fun getOperationalReportSummary(
+    backendUrl: String,
+    idToken: String,
+    orgId: String,
+    unitIdFilter: String = "",
+    departmentFilter: String = "",
+  ): Result<OperationalReportSummary> = withContext(Dispatchers.IO) {
+    runCatching {
+      val base = normalizeBaseUrl(backendUrl)
+      val queryParams = buildList {
+        if (unitIdFilter.isNotBlank()) add("unitId=${java.net.URLEncoder.encode(unitIdFilter, "UTF-8")}")
+        if (departmentFilter.isNotBlank()) add("department=${java.net.URLEncoder.encode(departmentFilter, "UTF-8")}")
+      }
+      val qs = if (queryParams.isEmpty()) "" else "?${queryParams.joinToString("&")}"
+      val req = Request.Builder()
+        .url("$base/api/organizations/$orgId/reports/summary$qs")
+        .get()
+        .withTenantHeaders(idToken, orgId)
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val rawBody = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
+        }
+        val json = JSONObject(rawBody)
+        val deptObj = json.optJSONObject("byDepartment") ?: JSONObject()
+        val unitObj = json.optJSONObject("byUnit") ?: JSONObject()
+        val empObj = json.optJSONObject("byEmployee") ?: JSONObject()
+
+        val byDept = buildList {
+          deptObj.keys().forEach { key ->
+            val item = deptObj.optJSONObject(key) ?: return@forEach
+            add(
+              DepartmentMetricBreakdown(
+                department = key,
+                total = item.optInt("total", 0),
+                completed = item.optInt("completed", 0),
+                overdue = item.optInt("overdue", 0),
+              )
+            )
+          }
+        }
+        val byUnit = buildList {
+          unitObj.keys().forEach { key ->
+            val item = unitObj.optJSONObject(key) ?: return@forEach
+            add(
+              UnitMetricBreakdown(
+                unitId = key,
+                unitName = item.optString("unitName", key),
+                total = item.optInt("total", 0),
+                completed = item.optInt("completed", 0),
+                overdue = item.optInt("overdue", 0),
+              )
+            )
+          }
+        }
+        val byEmp = buildList {
+          empObj.keys().forEach { key ->
+            val item = empObj.optJSONObject(key) ?: return@forEach
+            add(
+              EmployeeMetricBreakdown(
+                employeeId = key,
+                name = item.optString("name", key),
+                total = item.optInt("total", 0),
+                completed = item.optInt("completed", 0),
+                overdue = item.optInt("overdue", 0),
+              )
+            )
+          }
+        }
+
+        OperationalReportSummary(
+          organizationId = json.optString("organizationId", orgId),
+          employeeCount = json.optInt("employeeCount", 0),
+          totalTasks = json.optInt("totalTasks", 0),
+          assignedCount = json.optInt("assignedCount", 0),
+          acceptedCount = json.optInt("acceptedCount", 0),
+          inProgressCount = json.optInt("inProgressCount", 0),
+          blockedCount = json.optInt("blockedCount", 0),
+          completedCount = json.optInt("completedCount", 0),
+          overdueCount = json.optInt("overdueCount", 0),
+          pendingApprovalCount = json.optInt("pendingApprovalCount", 0),
+          averageCompletionMinutes = json.optInt("averageCompletionMinutes", 0),
+          whatsappDeliveryFailures = json.optInt("whatsappDeliveryFailures", 0),
+          byDepartment = byDept,
+          byUnit = byUnit,
+          byEmployee = byEmp,
+        )
+      }
+    }
+  }
+
+  suspend fun getPlatformOrganizations(
+    backendUrl: String,
+    idToken: String,
+  ): Result<List<PlatformOrganizationSummary>> = withContext(Dispatchers.IO) {
+    runCatching {
+      val base = normalizeBaseUrl(backendUrl)
+      val req = Request.Builder()
+        .url("$base/api/platform/organizations")
+        .get()
+        .withTenantHeaders(idToken, null)
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val rawBody = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
+        }
+        val arr = JSONObject(rawBody).optJSONArray("organizations") ?: JSONArray()
+        (0 until arr.length()).mapNotNull { i ->
+          arr.optJSONObject(i)?.let { o ->
+            val prog = o.optJSONObject("onboardingProgress")
+            PlatformOrganizationSummary(
+              organizationId = o.optString("organizationId", ""),
+              name = o.optString("name", ""),
+              orgType = o.optString("orgType", OrgType.CORPORATE.name),
+              logoUrl = o.optString("logoUrl", ""),
+              hierarchyTemplate = o.optString("hierarchyTemplate", ""),
+              planTier = o.optString("planTier", "FREE"),
+              status = o.optString("status", "ACTIVE"),
+              employeeCount = o.optInt("employeeCount", 0),
+              maxEmployees = o.optInt("maxEmployees", 250),
+              subscriptionStatus = o.optString("subscriptionStatus", "ACTIVE"),
+              whatsappEnabled = o.optBoolean("whatsappEnabled", true),
+              voiceAiEnabled = o.optBoolean("voiceAiEnabled", true),
+              whatsappConnectionStatus = o.optString("whatsappConnectionStatus", "NOT_CONFIGURED"),
+              onboardingCompleted = prog?.optBoolean("isCompleted", false) ?: false,
+              onboardingStep = prog?.optInt("currentStep", 1) ?: 1,
+            )
+          }
+        }
+      }
+    }
+  }
+
+  suspend fun createPlatformOrganization(
+    backendUrl: String,
+    idToken: String,
+    organizationName: String,
+    orgType: OrgType,
+    hierarchyTemplate: String,
+    logoUrl: String,
+    initialAdminEmail: String,
+    initialAdminName: String,
+    planTier: String,
+    maxEmployees: Int,
+    whatsappEnabled: Boolean,
+    voiceAiEnabled: Boolean,
+  ): Result<String> = withContext(Dispatchers.IO) {
+    runCatching {
+      val base = normalizeBaseUrl(backendUrl)
+      val payload = JSONObject().apply {
+        put("organizationName", organizationName.trim())
+        put("orgType", orgType.name)
+        put("hierarchyTemplate", hierarchyTemplate)
+        put("logoUrl", logoUrl.trim())
+        put("initialAdminEmail", initialAdminEmail.trim().lowercase())
+        put("initialAdminName", initialAdminName.trim())
+        put("planTier", planTier)
+        put("maxEmployees", maxEmployees)
+        put("whatsappEnabled", whatsappEnabled)
+        put("voiceAiEnabled", voiceAiEnabled)
+      }
+      val req = Request.Builder()
+        .url("$base/api/platform/organizations")
+        .post(payload.toString().toRequestBody(jsonMedia))
+        .withTenantHeaders(idToken, null)
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val rawBody = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
+        }
+        JSONObject(rawBody).optString("organizationId", "")
+      }
+    }
+  }
+
+  suspend fun updatePlatformOrganization(
+    backendUrl: String,
+    idToken: String,
+    orgId: String,
+    status: String? = null,
+    planTier: String? = null,
+    maxEmployees: Int? = null,
+    whatsappEnabled: Boolean? = null,
+    voiceAiEnabled: Boolean? = null,
+  ): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val base = normalizeBaseUrl(backendUrl)
+      val payload = JSONObject().apply {
+        if (status != null) put("status", status)
+        if (planTier != null) put("planTier", planTier)
+        if (maxEmployees != null) put("maxEmployees", maxEmployees)
+        if (whatsappEnabled != null) put("whatsappEnabled", whatsappEnabled)
+        if (voiceAiEnabled != null) put("voiceAiEnabled", voiceAiEnabled)
+      }
+      val req = Request.Builder()
+        .url("$base/api/platform/organizations/$orgId")
+        .patch(payload.toString().toRequestBody(jsonMedia))
+        .withTenantHeaders(idToken, null)
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val rawBody = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
+        }
       }
     }
   }
@@ -572,7 +1124,21 @@ class BackendWhatsAppClient(
     taskId: String,
     assignmentIds: List<String>? = null,
     organizationId: String? = null,
-  ): Result<String> = withContext(Dispatchers.IO) {
+  ): Result<String> = notifyTaskAssignmentsDetailed(
+    backendUrl = backendUrl,
+    idToken = idToken,
+    taskId = taskId,
+    assignmentIds = assignmentIds,
+    organizationId = organizationId,
+  ).map { it.summary }
+
+  suspend fun notifyTaskAssignmentsDetailed(
+    backendUrl: String,
+    idToken: String,
+    taskId: String,
+    assignmentIds: List<String>? = null,
+    organizationId: String? = null,
+  ): Result<WhatsappTaskNotifyResult> = withContext(Dispatchers.IO) {
     runCatching {
       val base = normalizeBaseUrl(backendUrl)
       val payload = JSONObject().apply {
@@ -592,8 +1158,42 @@ class BackendWhatsAppClient(
           throw BackendHttpException(resp.code, extractError(rawBody, resp.code))
         }
         val json = JSONObject(rawBody)
-        val count = json.optJSONArray("results")?.length() ?: 0
-        "Backend processed WhatsApp notifications for $count assignee(s)."
+        val arr = json.optJSONArray("results") ?: JSONArray()
+        var sentCount = 0
+        var failedCount = 0
+        var detectedMode = json.optString("mode", "")
+        var firstStatus = ""
+        for (i in 0 until arr.length()) {
+          val item = arr.optJSONObject(i) ?: continue
+          val ds = item.optString("deliveryStatus", "")
+          val m = item.optString("mode", "")
+          if (detectedMode.isBlank() && m.isNotBlank()) detectedMode = m
+          if (firstStatus.isBlank() && ds.isNotBlank()) firstStatus = ds
+          if (ds.startsWith("FAILED", ignoreCase = true) || ds.startsWith("SKIPPED", ignoreCase = true)) {
+            failedCount++
+          } else {
+            sentCount++
+          }
+        }
+        val mode = detectedMode.ifBlank { "LIVE" }
+        val summary = when {
+          sentCount > 0 && failedCount == 0 && mode == "LIVE" ->
+            "Sent via WhatsApp Cloud API to $sentCount assignee(s)."
+          sentCount > 0 && failedCount > 0 ->
+            "Sent to $sentCount assignee(s); $failedCount failed or skipped."
+          arr.length() == 0 ->
+            "Task created; no eligible WhatsApp recipients were queued."
+          else ->
+            "WhatsApp status: $firstStatus ($mode)."
+        }
+        WhatsappTaskNotifyResult(
+          ok = json.optBoolean("ok", sentCount > 0),
+          mode = mode,
+          sentCount = sentCount,
+          failedCount = failedCount,
+          deliveryStatus = firstStatus.ifBlank { if (sentCount > 0) "SENT" else "QUEUED" },
+          summary = summary,
+        )
       }
     }
   }
@@ -821,18 +1421,70 @@ class BackendWhatsAppClient(
     return v.ifEmpty { null }
   }
 
-  private fun parseOrganization(obj: JSONObject): Organization = Organization(
-    id = obj.optString("organizationId", ""),
+  private fun parseHierarchyLevel(obj: JSONObject): HierarchyLevelConfig = HierarchyLevelConfig(
+    levelId = obj.optString("levelId", ""),
+    unitType = obj.optString("unitType", OrgUnitType.OPERATIONAL_UNIT.name),
+    label = obj.optString("label", ""),
+    order = obj.optInt("order", 0),
+    active = obj.optBoolean("active", true),
+  )
+
+  private fun parseOrgUnit(obj: JSONObject): OrgUnit = OrgUnit(
+    id = obj.optString("unitId", ""),
+    unitId = obj.optString("unitId", ""),
     organizationId = obj.optString("organizationId", ""),
-    name = obj.optString("name", ""),
-    slug = obj.optString("slug", ""),
-    planTier = obj.optString("planTier", "FREE"),
-    status = obj.optString("status", "ACTIVE"),
-    ownerUserId = obj.optString("ownerUserId", ""),
-    bootstrapped = obj.optBoolean("bootstrapped", false),
-    defaultDepartments = obj.optJSONArray("defaultDepartments").toStringList(),
+    parentUnitId = obj.optString("parentUnitId", ""),
+    parentUnitName = obj.optString("parentUnitName", ""),
+    unitType = obj.optString("unitType", OrgUnitType.OPERATIONAL_UNIT.name),
+    unitName = obj.optString("unitName", ""),
+    unitCode = obj.optString("unitCode", ""),
+    unitPath = obj.optString("unitPath", ""),
+    unitHierarchyIds = obj.optJSONArray("unitHierarchyIds").toStringList(),
+    hierarchyDepth = obj.optInt("hierarchyDepth", 0),
+    hierarchyOrder = obj.optInt("hierarchyOrder", 0),
+    headUserId = obj.optString("headUserId", ""),
+    active = obj.optBoolean("active", true),
     createdBy = obj.optString("createdBy", ""),
   )
+
+  private fun parseOrganization(obj: JSONObject): Organization {
+    val lvls = obj.optJSONArray("hierarchyLevels") ?: JSONArray()
+    val prog = obj.optJSONObject("onboardingProgress")
+    return Organization(
+      id = obj.optString("organizationId", ""),
+      organizationId = obj.optString("organizationId", ""),
+      name = obj.optString("name", ""),
+      slug = obj.optString("slug", ""),
+      orgType = obj.optString("orgType", OrgType.CORPORATE.name),
+      logoUrl = obj.optString("logoUrl", ""),
+      hierarchyTemplate = obj.optString("hierarchyTemplate", ""),
+      hierarchyLevels = (0 until lvls.length()).mapNotNull { i ->
+        lvls.optJSONObject(i)?.let(::parseHierarchyLevel)
+      },
+      onboardingProgress = if (prog != null) {
+        val completedArr = prog.optJSONArray("completedSteps") ?: JSONArray()
+        val skippedArr = prog.optJSONArray("skippedSteps") ?: JSONArray()
+        OnboardingProgress(
+          currentStep = prog.optInt("currentStep", 1),
+          completedSteps = (0 until completedArr.length()).map { completedArr.optInt(it) },
+          skippedSteps = (0 until skippedArr.length()).map { skippedArr.optInt(it) },
+          isCompleted = prog.optBoolean("isCompleted", false),
+          updatedAtIso = prog.optString("updatedAtIso", ""),
+        )
+      } else {
+        OnboardingProgress()
+      },
+      planTier = obj.optString("planTier", "FREE"),
+      status = obj.optString("status", "ACTIVE"),
+      maxEmployees = obj.optInt("maxEmployees", 250),
+      whatsappEnabled = obj.optBoolean("whatsappEnabled", true),
+      voiceAiEnabled = obj.optBoolean("voiceAiEnabled", true),
+      ownerUserId = obj.optString("ownerUserId", ""),
+      bootstrapped = obj.optBoolean("bootstrapped", false),
+      defaultDepartments = obj.optJSONArray("defaultDepartments").toStringList(),
+      createdBy = obj.optString("createdBy", ""),
+    )
+  }
 
   private fun parseMembership(obj: JSONObject): OrganizationMembership = OrganizationMembership(
     id = obj.optString("membershipId", ""),
@@ -845,6 +1497,11 @@ class BackendWhatsAppClient(
     role = obj.optString("role", TenantRole.EMPLOYEE.name),
     departmentId = obj.optString("departmentId", ""),
     department = obj.optString("department", ""),
+    departmentIds = obj.optJSONArray("departmentIds").toStringList(),
+    primaryUnitId = obj.optString("primaryUnitId", ""),
+    primaryUnitName = obj.optString("primaryUnitName", ""),
+    unitPath = obj.optString("unitPath", ""),
+    authorizedUnitIds = obj.optJSONArray("authorizedUnitIds").toStringList(),
     reportingManagerId = obj.optString("reportingManagerId", ""),
     reportingManagerName = obj.optString("reportingManagerName", ""),
     managerUids = obj.optJSONArray("managerUids").toStringList(),
@@ -864,6 +1521,8 @@ class BackendWhatsAppClient(
     role = obj.optString("role", TenantRole.EMPLOYEE.name),
     departmentId = obj.optString("departmentId", ""),
     department = obj.optString("department", ""),
+    primaryUnitId = obj.optString("primaryUnitId", ""),
+    primaryUnitName = obj.optString("primaryUnitName", ""),
     status = obj.optString("status", "PENDING"),
     invitedBy = obj.optString("invitedBy", ""),
     invitedByName = obj.optString("invitedByName", ""),

@@ -8,22 +8,24 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
-import com.example.model.TaskAssignment
 import com.example.model.TaskItem
 import com.example.model.TaskStatus
-import com.example.model.Team
+import com.example.model.TenantRole
 import com.example.model.UserProfile
 import com.example.model.UserRole
 import com.example.model.WhatsappConfig
 import com.example.ui.components.MockModeBanner
 import com.example.ui.screens.AdminDashboardScreen
 import com.example.ui.screens.LoginScreen
+import com.example.ui.screens.SettingsSection
 import com.example.ui.screens.WhatsappSettingsScreen
 import com.example.ui.theme.FunscholarTheme
-import com.example.viewmodel.AdminDashboardMetrics
+import com.google.firebase.Timestamp
+import java.util.Date
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Rule
@@ -110,11 +112,11 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `adminDashboardScreen displays SPEAK & ASSIGN TASK and hides Admin-only staff action when role is MANAGER`() {
+  fun `adminDashboardScreen displays clean welcome, single CREATE NEW TASK CTA, and hides zero-count attention cards`() {
     val mgrProfile = UserProfile(
       id = "mgr_1",
       userId = "mgr_1",
-      name = "Manager Priya",
+      name = "Priya Sharma",
       role = UserRole.MANAGER.name,
       department = "Operations",
     )
@@ -123,31 +125,61 @@ class ExampleRobolectricTest {
         AdminDashboardScreen(
           profile = mgrProfile,
           effectiveRole = UserRole.MANAGER,
-          metrics = AdminDashboardMetrics(totalEmployees = 12, totalTeams = 3, totalTasks = 8),
-          tasks = emptyList<TaskItem>(),
-          assignments = emptyList<TaskAssignment>(),
-          users = emptyList(),
-          teams = emptyList<Team>(),
+          tasks = emptyList(),
           onCreateTask = {},
           onOpenTaskDetail = {},
-          onOpenEmployees = {},
-          onOpenTeams = {},
-          onOpenReports = {},
-          onOpenWhatsappSettings = {},
           onOpenTasksFiltered = {},
         )
       }
     }
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("speak_assign_task_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("home_welcome_section").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Here's what needs your attention today.").assertIsDisplayed()
     composeTestRule.onNodeWithTag("admin_create_task_button").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("mgr_teams_btn").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("admin_employees_btn").assertDoesNotExist()
+    composeTestRule.onNodeWithText("CREATE NEW TASK").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("home_attention_summary").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("speak_assign_task_button").assertDoesNotExist()
     composeTestRule.onNodeWithTag("admin_wa_btn").assertDoesNotExist()
   }
 
   @Test
-  fun `whatsappSettingsScreen hides admin backend config for EMPLOYEE role`() {
+  fun `adminDashboardScreen shows coloured attention summary cards when tasks need attention`() {
+    val adminProfile = UserProfile(
+      id = "adm_1",
+      userId = "adm_1",
+      name = "Rajesh Kumar",
+      role = UserRole.ADMIN.name,
+    )
+    val overdueTask = TaskItem(
+      id = "t_1",
+      taskCode = "FS-2026-00001",
+      title = "Inspect Signal Relay",
+      status = TaskStatus.ASSIGNED.name,
+      deadlineAt = Timestamp(Date(System.currentTimeMillis() - 86_400_000L)),
+      assignedEmployeeNames = listOf("Aarav"),
+    )
+    composeTestRule.setContent {
+      FunscholarTheme {
+        AdminDashboardScreen(
+          profile = adminProfile,
+          effectiveRole = UserRole.ADMIN,
+          tasks = listOf(overdueTask),
+          onCreateTask = {},
+          onOpenTaskDetail = {},
+          onOpenTasksFiltered = {},
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("home_attention_summary").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("attention_overdue_card").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("attention_awaiting_card").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("attention_due_today_card").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("home_task_card_FS-2026-00001").assertIsDisplayed()
+  }
+
+  @Test
+  fun `whatsappSettingsScreen hides admin, people, WhatsApp, and developer sections for EMPLOYEE role`() {
     val emp = UserProfile(
       id = "emp_1",
       userId = "emp_1",
@@ -155,6 +187,7 @@ class ExampleRobolectricTest {
       email = "aarav@funscholar.com",
       whatsappNumber = "+919876543210",
       role = UserRole.EMPLOYEE.name,
+      isPlatformSuperAdmin = false,
     )
     composeTestRule.setContent {
       FunscholarTheme {
@@ -174,9 +207,46 @@ class ExampleRobolectricTest {
       }
     }
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("sign_out_button").performScrollTo().assertIsDisplayed()
-    composeTestRule.onNodeWithTag("backend_url_input").assertDoesNotExist()
-    composeTestRule.onNodeWithText("WhatsApp Cloud API Integration").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("settings_item_profile").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("settings_dark_mode_switch").assertIsDisplayed()
+    composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sign_out_button"))
+    composeTestRule.onNodeWithTag("sign_out_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("settings_item_whatsapp").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("settings_item_people").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("settings_item_developer_mode").assertDoesNotExist()
+  }
+
+  @Test
+  fun `whatsappSettingsScreen shows Developer Mode only when isPlatformSuperAdmin is true`() {
+    val superAdmin = UserProfile(
+      id = "sa_1",
+      userId = "sa_1",
+      name = "Platform Owner",
+      email = "owner@funscholar.com",
+      role = UserRole.ADMIN.name,
+      isPlatformSuperAdmin = true,
+    )
+    composeTestRule.setContent {
+      FunscholarTheme {
+        WhatsappSettingsScreen(
+          profile = superAdmin,
+          previewRoleOverride = null,
+          config = WhatsappConfig(mode = "MOCK_MODE"),
+          messages = emptyList(),
+          isBusy = false,
+          onSetPreviewRole = {},
+          onSaveOwnProfile = { _, _, _, _, _ -> },
+          onSaveWhatsappConfig = { _, _, _, _ -> },
+          onCheckBackendHealth = {},
+          onSendTestMessage = { _, _ -> },
+          onSignOut = {},
+          activeTenantRole = TenantRole.PLATFORM_SUPER_ADMIN,
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("settings_item_developer_mode"))
+    composeTestRule.onNodeWithTag("settings_item_developer_mode").assertIsDisplayed()
   }
 
   @Test
@@ -221,6 +291,7 @@ class ExampleRobolectricTest {
             messageId = "wamid.HBgMOTE5ODc2NTQzMjEw",
             recipientPhoneE164 = "+919876543210",
           ),
+          initialSection = SettingsSection.WHATSAPP_INTEGRATION,
         )
       }
     }
@@ -266,12 +337,47 @@ class ExampleRobolectricTest {
           onSignOut = {},
           integrationHealth = null,
           integrationError = "Network timeout",
+          initialSection = SettingsSection.WHATSAPP_INTEGRATION,
         )
       }
     }
     composeTestRule.waitForIdle()
     composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("wa_backend_connection"))
     composeTestRule.onNodeWithText("CONNECTION_FAILED").assertIsDisplayed()
+  }
+
+  @Test
+  fun `whatsappSettingsScreen navigates from Settings root into WhatsApp Integration`() {
+    val admin = UserProfile(
+      id = "admin_1",
+      userId = "admin_1",
+      name = "Funscholar Admin",
+      email = "info@funscholar.com",
+      role = UserRole.ADMIN.name,
+    )
+    composeTestRule.setContent {
+      FunscholarTheme {
+        WhatsappSettingsScreen(
+          profile = admin,
+          previewRoleOverride = null,
+          config = WhatsappConfig(mode = "MOCK_MODE"),
+          messages = emptyList(),
+          isBusy = false,
+          onSetPreviewRole = {},
+          onSaveOwnProfile = { _, _, _, _, _ -> },
+          onSaveWhatsappConfig = { _, _, _, _ -> },
+          onCheckBackendHealth = {},
+          onSendTestMessage = { _, _ -> },
+          onSignOut = {},
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("settings_item_whatsapp"))
+    composeTestRule.onNodeWithTag("settings_item_whatsapp").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("backend_url_input"))
+    composeTestRule.onNodeWithTag("backend_url_input").assertIsDisplayed()
   }
 
   @Test

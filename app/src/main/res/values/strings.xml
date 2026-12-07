@@ -10,4 +10,8 @@
     <string name="voice_confirm_title">Review AI Voice Task</string>
     <string name="routing_rules_title">Assignment Routing Rules</string>
     <string name="integration_health_title">Integration Health Dashboard</string>
+    <string name="org_hierarchy_title">Organisational Hierarchy</string>
+    <string name="onboarding_wizard_title">Enterprise Setup Wizard</string>
+    <string name="platform_admin_title">Customer Organisations</string>
+    <string name="bulk_import_title">Bulk Employee Import</string>
 </resources>
