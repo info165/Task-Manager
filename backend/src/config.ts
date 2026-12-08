@@ -1,3 +1,4 @@
+import { parseForwardUrls } from "./whatsapp/forwarder";
 export type ProviderMode = "MOCK" | "LIVE";
 
 export interface AppConfig {
@@ -24,6 +25,8 @@ export interface AppConfig {
   aiProviderMode: "auto" | "mock" | "live";
   enforceAppCheck: boolean;
   webhookAutoUpdateTasks: boolean;
+  webhookForwardUrls: string[];
+  unlinkedSenderAutoReply: boolean;
 }
 
 export interface CredentialStatus {
@@ -83,6 +86,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const webhookAutoUpdateTasks =
     (env.WHATSAPP_WEBHOOK_AUTO_UPDATE_TASKS || "false").trim().toLowerCase() === "true";
 
+  // Optional: re-post verified webhook events to other systems sharing this number (comma-separated https URLs)
+  const webhookForwardUrls = parseForwardUrls(env.WEBHOOK_FORWARD_URLS);
+  // Set to "false" when the number is shared, so people who belong to the other system are not told they are unknown
+  const unlinkedSenderAutoReply =
+    (env.UNLINKED_SENDER_AUTOREPLY || "true").trim().toLowerCase() !== "false";
+
   const hasLiveCreds = Boolean(
     metaAccessToken &&
       metaPhoneNumberId &&
@@ -127,6 +136,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     aiProviderMode,
     enforceAppCheck,
     webhookAutoUpdateTasks,
+    webhookForwardUrls,
+    unlinkedSenderAutoReply,
   };
 }
 

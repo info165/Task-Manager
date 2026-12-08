@@ -2141,7 +2141,7 @@ export class FunscholarWhatsAppService {
         rawText: rawPreview,
         outcome: employee ? "DEACTIVATED_EMPLOYEE" : "UNLINKED_SENDER",
       });
-      if (phoneE164 || bsuid) {
+      if ((phoneE164 || bsuid) && this.config.unlinkedSenderAutoReply) {
         await this.provider.sendMessage(
           { phoneE164: phoneE164 || undefined, bsuid },
           buildTextReply(
