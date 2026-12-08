@@ -31,6 +31,7 @@ import com.example.model.RoutingRecommendation
 import com.example.model.RoutingRule
 import com.example.model.SpeechLanguageOption
 import com.example.model.SyncStatus
+import com.example.model.TaskAcceptanceCalculator
 import com.example.model.TaskAssignment
 import com.example.model.TaskCreationOutcome
 import com.example.model.TaskEvent
@@ -762,12 +763,20 @@ class FunscholarViewModel(
   ): AdminDashboardMetrics {
     val activeEmployees = users.count { it.active }
     val activeTeams = teams.count { it.active }
-    val completed = tasks.count {
-      it.statusEnum == TaskStatus.APPROVED || it.statusEnum == TaskStatus.COMPLETED
+    val summaries = tasks.map { task ->
+      val taskAssigns = TaskAcceptanceCalculator.assignmentsForTask(task, assignments)
+      task to TaskAcceptanceCalculator.summarize(task, taskAssigns)
     }
-    val overdue = tasks.count { it.isOverdue() }
+    val completed = summaries.count { (_, s) ->
+      s.effectiveStatus == TaskStatus.APPROVED || s.effectiveStatus == TaskStatus.COMPLETED
+    }
+    val overdue = summaries.count { (task, s) ->
+      task.isOverdue() &&
+        !s.effectiveStatus.isTerminal &&
+        s.effectiveStatus != TaskStatus.COMPLETION_SUBMITTED
+    }
     val awaiting = assignments.count { it.statusEnum == TaskStatus.COMPLETION_SUBMITTED }
-    val pending = tasks.count { it.statusEnum.isPendingWork }
+    val pending = summaries.count { (_, s) -> s.effectiveStatus.isPendingWork }
     return AdminDashboardMetrics(
       totalEmployees = activeEmployees,
       totalTeams = activeTeams,

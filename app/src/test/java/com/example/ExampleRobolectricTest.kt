@@ -478,4 +478,146 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("require_manager_verification_switch").assertIsDisplayed()
     composeTestRule.onNodeWithText("Robotics Operations Rule").performScrollTo().assertIsDisplayed()
   }
+
+  @Test
+  fun `tasksScreen derives Accepted tab and 1_3 Accepted badge directly from taskAssignments`() {
+    val multiTask = TaskItem(
+      id = "FS-2026-00301",
+      taskCode = "FS-2026-00301",
+      title = "Signal Cabin Inspection",
+      department = "Operations",
+      assignedEmployeeIds = listOf("e1", "e2", "e3"),
+      assignedEmployeeNames = listOf("Aarav", "Meera", "Kabir"),
+      status = TaskStatus.ASSIGNED.name,
+    )
+    val assignments = listOf(
+      com.example.model.TaskAssignment(
+        id = "FS-2026-00301_e1",
+        taskId = "FS-2026-00301",
+        taskCode = "FS-2026-00301",
+        employeeId = "e1",
+        status = TaskStatus.ACCEPTED.name,
+      ),
+      com.example.model.TaskAssignment(
+        id = "FS-2026-00301_e2",
+        taskId = "FS-2026-00301",
+        taskCode = "FS-2026-00301",
+        employeeId = "e2",
+        status = TaskStatus.ASSIGNED.name,
+      ),
+      com.example.model.TaskAssignment(
+        id = "FS-2026-00301_e3",
+        taskId = "FS-2026-00301",
+        taskCode = "FS-2026-00301",
+        employeeId = "e3",
+        status = TaskStatus.ASSIGNED.name,
+      ),
+    )
+
+    composeTestRule.setContent {
+      FunscholarTheme {
+        com.example.ui.screens.TasksScreen(
+          tasks = listOf(multiTask),
+          assignments = assignments,
+          departments = listOf("Operations"),
+          effectiveRole = UserRole.ADMIN,
+          initialFilterKey = "ALL",
+          onCreateTask = {},
+          onOpenTaskDetail = {},
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+    val verticalScroll = androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(
+      androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange
+    )
+    composeTestRule.onNode(verticalScroll).performScrollToNode(hasTestTag("task_card_FS-2026-00301"))
+    composeTestRule.onNodeWithTag("task_acceptance_summary_FS-2026-00301", useUnmergedTree = true).assertIsDisplayed()
+    composeTestRule.onNodeWithText("1/3 Accepted", useUnmergedTree = true).assertIsDisplayed()
+
+    composeTestRule.onNodeWithTag("task_tab_ACCEPTED").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNode(verticalScroll).performScrollToNode(hasTestTag("task_card_FS-2026-00301"))
+    composeTestRule.onNodeWithTag("task_card_FS-2026-00301").assertIsDisplayed()
+    composeTestRule.onNodeWithText("1/3 Accepted", useUnmergedTree = true).assertIsDisplayed()
+  }
+
+  @Test
+  fun `adminDashboardScreen reflects real-time assignment acceptance and multi-assignee progress`() {
+    val adminProfile = UserProfile(
+      id = "adm_1",
+      userId = "adm_1",
+      name = "Rajesh Kumar",
+      role = UserRole.ADMIN.name,
+    )
+    val singleTask = TaskItem(
+      id = "FS-2026-00302",
+      taskCode = "FS-2026-00302",
+      title = "Single Assignee Relay Check",
+      status = TaskStatus.ASSIGNED.name,
+      assignedEmployeeIds = listOf("e1"),
+      assignedEmployeeNames = listOf("Aarav"),
+    )
+    val multiTask = TaskItem(
+      id = "FS-2026-00303",
+      taskCode = "FS-2026-00303",
+      title = "Multi Assignee Gate Check",
+      status = TaskStatus.ASSIGNED.name,
+      assignedEmployeeIds = listOf("e1", "e2", "e3"),
+      assignedEmployeeNames = listOf("Aarav", "Meera", "Kabir"),
+    )
+    val assignments = listOf(
+      com.example.model.TaskAssignment(
+        id = "FS-2026-00302_e1",
+        taskId = "FS-2026-00302",
+        taskCode = "FS-2026-00302",
+        employeeId = "e1",
+        status = TaskStatus.ACCEPTED.name,
+      ),
+      com.example.model.TaskAssignment(
+        id = "FS-2026-00303_e1",
+        taskId = "FS-2026-00303",
+        taskCode = "FS-2026-00303",
+        employeeId = "e1",
+        status = TaskStatus.ACCEPTED.name,
+      ),
+      com.example.model.TaskAssignment(
+        id = "FS-2026-00303_e2",
+        taskId = "FS-2026-00303",
+        taskCode = "FS-2026-00303",
+        employeeId = "e2",
+        status = TaskStatus.ASSIGNED.name,
+      ),
+      com.example.model.TaskAssignment(
+        id = "FS-2026-00303_e3",
+        taskId = "FS-2026-00303",
+        taskCode = "FS-2026-00303",
+        employeeId = "e3",
+        status = TaskStatus.ASSIGNED.name,
+      ),
+    )
+
+    composeTestRule.setContent {
+      FunscholarTheme {
+        AdminDashboardScreen(
+          profile = adminProfile,
+          effectiveRole = UserRole.ADMIN,
+          tasks = listOf(singleTask, multiTask),
+          assignments = assignments,
+          onCreateTask = {},
+          onOpenTaskDetail = {},
+          onOpenTasksFiltered = {},
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+    // Only 1 task (multiTask) still has awaiting assignments; singleTask is ACCEPTED
+    composeTestRule.onNodeWithTag("attention_awaiting_card").assertIsDisplayed()
+    composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("home_task_card_FS-2026-00303"))
+    composeTestRule.onNodeWithTag("home_task_acceptance_FS-2026-00303", useUnmergedTree = true).assertIsDisplayed()
+    composeTestRule.onNodeWithText("1/3 Accepted", useUnmergedTree = true).assertIsDisplayed()
+    composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("home_task_card_FS-2026-00302"))
+    composeTestRule.onNodeWithTag("home_task_card_FS-2026-00302").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Accepted", useUnmergedTree = true).assertIsDisplayed()
+  }
 }

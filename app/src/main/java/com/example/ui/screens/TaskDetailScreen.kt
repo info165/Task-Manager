@@ -71,6 +71,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.model.DateFormatUtils
+import com.example.model.TaskAcceptanceCalculator
 import com.example.model.TaskAssignment
 import com.example.model.TaskEvent
 import com.example.model.TaskItem
@@ -197,8 +198,16 @@ fun TaskDetailScreen(
                 fontWeight = FontWeight.Bold,
               )
               Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val acceptanceSummary = remember(task, assignments) {
+                  TaskAcceptanceCalculator.summarize(task, assignments)
+                }
                 PriorityBadge(priority = task.priorityEnum)
-                StatusChip(status = task.statusEnum, isOverdue = task.isOverdue())
+                StatusChip(
+                  status = acceptanceSummary.effectiveStatus,
+                  isOverdue = task.isOverdue() &&
+                    !acceptanceSummary.effectiveStatus.isTerminal &&
+                    acceptanceSummary.effectiveStatus != TaskStatus.COMPLETION_SUBMITTED,
+                )
               }
             }
 
@@ -284,8 +293,14 @@ fun TaskDetailScreen(
 
       // Independent Multi-Employee Assignment Cards
       item {
+        val acceptanceSummary = remember(task, assignments) {
+          TaskAcceptanceCalculator.summarize(task, assignments)
+        }
+        val headerLabel = acceptanceSummary.acceptanceSummaryLabel
+          ?.let { "Employee Assignments (${assignments.size}) • $it" }
+          ?: "Employee Assignments (${assignments.size})"
         Text(
-          text = "Employee Assignments (${assignments.size})",
+          text = headerLabel,
           style = MaterialTheme.typography.titleMedium,
           modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
         )

@@ -2,7 +2,7 @@ import { CommandVerb, ParsedCommand } from "../types";
 
 const TASK_CODE_REGEX = /\b(FS-\d{4}-\d{5})\b/i;
 const BUTTON_PAYLOAD_REGEX =
-  /^CMD:(ACCEPT|DECLINE|START|DONE|BLOCKED|HELP):(FS-\d{4}-\d{5})(?::(.*))?$/i;
+  /^CMD:(ACCEPT|DECLINE|START|DONE|BLOCKED|HELP):([A-Z0-9][A-Z0-9_-]{2,39})(?::(.*))?$/i;
 const VALID_VERBS = new Set<CommandVerb>([
   "ACCEPT",
   "DECLINE",
@@ -79,13 +79,21 @@ export function parseWhatsAppCommand(
   }
 
   const tokens = rawText.split(/\s+/);
-  const firstUpper = tokens[0].toUpperCase();
+  const firstUpper = tokens[0].toUpperCase().replace(/[:.,!]+$/, "");
   const verb: CommandVerb | null = VALID_VERBS.has(firstUpper as CommandVerb)
     ? (firstUpper as CommandVerb)
     : null;
 
   const codeMatch = rawText.match(TASK_CODE_REGEX);
-  const taskCode = codeMatch ? codeMatch[1].toUpperCase() : null;
+  const normalizedFallback =
+    fallbackTaskCode && /^[A-Z0-9][A-Z0-9_-]{2,39}$/i.test(fallbackTaskCode.trim())
+      ? fallbackTaskCode.trim().toUpperCase()
+      : null;
+  const taskCode = codeMatch
+    ? codeMatch[1].toUpperCase()
+    : verb && normalizedFallback
+      ? normalizedFallback
+      : null;
 
   let remarks = "";
   if (verb && taskCode) {

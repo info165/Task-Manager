@@ -377,14 +377,26 @@ export class DeterministicMockGeminiService implements GeminiTaskService {
     const codeMatch = raw.match(/\b(FS-\d{4}-\d{5})\b/i);
     const taskCode = codeMatch ? codeMatch[1].toUpperCase() : null;
 
+    const hasNegationOrPartial =
+      /\b(not|no|never|isn't|isnt|aren't|arent|haven't|havent|hasn't|hasnt|didn't|didnt|don't|dont|yet|almost|nearly|half|partially|pending|will|to be|when|if|check|whether)\b/i.test(
+        lower
+      ) ||
+      /\b\d{1,2}\s*%/i.test(lower) ||
+      /\bnahi\b/i.test(lower) ||
+      raw.includes("নয়") ||
+      raw.includes("বাকি");
+
     let intent: WhatsAppIntentType = "UNKNOWN";
     let unambiguous = false;
-    if (
-      /\b(done|completed|finished)\b/i.test(lower) ||
-      /kaam\s+ho\s+gaya/i.test(lower) ||
-      raw.includes("काम हो गया") ||
-      raw.includes("কাজ শেষ") ||
-      raw.includes("হয়ে গেছে")
+    if (/\b(help|madad|sahayata)\b/i.test(lower)) {
+      intent = "ASK_QUESTION";
+    } else if (
+      !hasNegationOrPartial &&
+      (/\b(done|completed|finished)\b/i.test(lower) ||
+        /kaam\s+ho\s+gaya/i.test(lower) ||
+        raw.includes("काम हो गया") ||
+        raw.includes("কাজ শেষ") ||
+        raw.includes("হয়ে গেছে"))
     ) {
       if (!raw.includes("?")) {
         intent = "COMPLETE_TASK";
@@ -392,7 +404,11 @@ export class DeterministicMockGeminiService implements GeminiTaskService {
       } else {
         intent = "ASK_QUESTION";
       }
-    } else if (/\b(accept|yes|ok i will)\b/i.test(lower)) {
+    } else if (
+      !hasNegationOrPartial &&
+      (/^\s*(accept|accepted|yes|ok i accept|i accept|haan)\b/i.test(lower) ||
+        /\b(accept the task|i accept|ok i will|haan kar lunga)\b/i.test(lower))
+    ) {
       intent = "ACCEPT_TASK";
     } else if (/\b(decline|cannot do|can't do|on leave)\b/i.test(lower)) {
       intent = "DECLINE_TASK";

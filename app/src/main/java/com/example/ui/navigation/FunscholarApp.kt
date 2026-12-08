@@ -680,6 +680,7 @@ private fun AuthenticatedWorkspace(
                   profile = activeProfile,
                   effectiveRole = effectiveRole,
                   tasks = filteredTasks,
+                  assignments = assignments,
                   onCreateTask = { navController.navigate(AppRoutes.ROUTE_CREATE_TASK) },
                   onOpenTaskDetail = { taskId ->
                     navController.navigate(AppRoutes.taskDetail(taskId))
@@ -700,6 +701,7 @@ private fun AuthenticatedWorkspace(
             composable(AppRoutes.ROUTE_TASKS) {
               TasksScreen(
                 tasks = filteredTasks,
+                assignments = assignments,
                 departments = departments,
                 effectiveRole = effectiveRole,
                 initialFilterKey = tasksInitialFilter,

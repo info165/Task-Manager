@@ -43,6 +43,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.DateFormatUtils
 import com.example.model.OrgUnit
+import com.example.model.TaskAcceptanceCalculator
+import com.example.model.TaskAssignment
 import com.example.model.TaskItem
 import com.example.model.TaskSorting
 import com.example.model.TaskStatus
@@ -71,6 +73,7 @@ fun AdminDashboardScreen(
   onCreateTask: () -> Unit,
   onOpenTaskDetail: (String) -> Unit,
   onOpenTasksFiltered: (String) -> Unit,
+  assignments: List<TaskAssignment> = emptyList(),
   organizationName: String = "",
   tenantRole: TenantRole? = null,
   orgUnits: List<OrgUnit> = emptyList(),
@@ -101,15 +104,44 @@ fun AdminDashboardScreen(
     }
   }
 
-  val sortedActiveTasks = remember(roleScopedTasks) {
-    TaskSorting.sortTasksOverdueFirst(roleScopedTasks.filter { !it.statusEnum.isTerminal })
+  val summariesByTaskKey = remember(roleScopedTasks, assignments) {
+    roleScopedTasks.associate { task ->
+      val key = task.id.ifBlank { task.taskCode }
+      val taskAssignments = TaskAcceptanceCalculator.assignmentsForTask(task, assignments)
+      key to TaskAcceptanceCalculator.summarize(task, taskAssignments)
+    }
   }
-  val overdueCount = remember(sortedActiveTasks) { sortedActiveTasks.count { it.isOverdue() } }
-  val dueTodayCount = remember(sortedActiveTasks) {
-    sortedActiveTasks.count { it.isDueToday() && !it.isOverdue() }
+
+  val sortedActiveTasks = remember(roleScopedTasks, summariesByTaskKey) {
+    TaskSorting.sortTasksOverdueFirst(
+      roleScopedTasks.filter { task ->
+        val summary = summariesByTaskKey[task.id.ifBlank { task.taskCode }]
+        !(summary?.effectiveStatus ?: task.statusEnum).isTerminal
+      },
+    )
   }
-  val awaitingAcceptanceCount = remember(sortedActiveTasks) {
-    sortedActiveTasks.count { it.statusEnum == TaskStatus.ASSIGNED }
+  val overdueCount = remember(sortedActiveTasks, summariesByTaskKey) {
+    sortedActiveTasks.count { task ->
+      val summary = summariesByTaskKey[task.id.ifBlank { task.taskCode }]
+      val effective = summary?.effectiveStatus ?: task.statusEnum
+      task.isOverdue() && !effective.isTerminal && effective != TaskStatus.COMPLETION_SUBMITTED
+    }
+  }
+  val dueTodayCount = remember(sortedActiveTasks, summariesByTaskKey) {
+    sortedActiveTasks.count { task ->
+      val summary = summariesByTaskKey[task.id.ifBlank { task.taskCode }]
+      val effective = summary?.effectiveStatus ?: task.statusEnum
+      DateFormatUtils.isToday(task.deadlineAt) &&
+        !task.isOverdue() &&
+        !effective.isTerminal &&
+        effective != TaskStatus.COMPLETION_SUBMITTED
+    }
+  }
+  val awaitingAcceptanceCount = remember(sortedActiveTasks, summariesByTaskKey) {
+    sortedActiveTasks.count { task ->
+      val summary = summariesByTaskKey[task.id.ifBlank { task.taskCode }]
+      summary?.isAwaitingAcceptance ?: (task.statusEnum == TaskStatus.ASSIGNED)
+    }
   }
   val recentTasks = remember(sortedActiveTasks) { sortedActiveTasks.take(5) }
 
@@ -322,7 +354,17 @@ fun AdminDashboardScreen(
         }
       }
     } else {
-      items(recentTasks, key = { "recent_${it.id}" }) { task ->
+      items(recentTasks, key = { "recent_${it.id.ifBlank { it.taskCode }}" }) { task ->
+        val summary = summariesByTaskKey[task.id.ifBlank { task.taskCode }]
+          ?: TaskAcceptanceCalculator.summarize(task, emptyList())
+        val effectiveStatus = summary.effectiveStatus
+        val overdue = task.isOverdue() &&
+          !effectiveStatus.isTerminal &&
+          effectiveStatus != TaskStatus.COMPLETION_SUBMITTED
+        val dueToday = !overdue &&
+          !effectiveStatus.isTerminal &&
+          effectiveStatus != TaskStatus.COMPLETION_SUBMITTED &&
+          DateFormatUtils.isToday(task.deadlineAt)
         val assignee = task.assignedEmployeeNames.firstOrNull()?.takeIf { it.isNotBlank() }
           ?.let { first ->
             if (task.assignedEmployeeNames.size > 1) "$first +${task.assignedEmployeeNames.size - 1}"
@@ -335,9 +377,11 @@ fun AdminDashboardScreen(
             title = task.title,
             assigneeLabel = assignee,
             deadlineText = DateFormatUtils.formatDateTime(task.deadlineAt),
-            status = task.statusEnum,
-            isOverdue = task.isOverdue(),
-            isDueToday = task.isDueToday(),
+            status = effectiveStatus,
+            isOverdue = overdue,
+            isDueToday = dueToday,
+            acceptanceSummary = summary.acceptanceSummaryLabel,
+            acceptanceTag = "home_task_acceptance_${task.taskCode}",
             onClick = { onOpenTaskDetail(task.id) },
             modifier = Modifier.testTag("home_task_card_${task.taskCode}"),
           )

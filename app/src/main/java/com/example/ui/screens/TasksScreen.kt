@@ -32,10 +32,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.model.OrgUnit
+import com.example.model.TaskAcceptanceCalculator
+import com.example.model.TaskAssignment
 import com.example.model.TaskItem
 import com.example.model.TaskPriority
 import com.example.model.TaskSorting
-import com.example.model.TaskStatus
 import com.example.model.UserRole
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SearchFieldBar
@@ -61,6 +62,7 @@ fun TasksScreen(
   initialFilterKey: String,
   onCreateTask: () -> Unit,
   onOpenTaskDetail: (String) -> Unit,
+  assignments: List<TaskAssignment> = emptyList(),
   orgUnits: List<OrgUnit> = emptyList(),
   selectedUnitId: String = "",
   onSelectUnitId: (String) -> Unit = {},
@@ -75,19 +77,26 @@ fun TasksScreen(
   var selectedPriority by remember { mutableStateOf<TaskPriority?>(null) }
   var selectedDepartment by remember { mutableStateOf<String?>(null) }
 
-  val filteredTasks = remember(tasks, searchQuery, selectedTab, selectedPriority, selectedDepartment) {
+  val summariesByTaskKey = remember(tasks, assignments) {
+    tasks.associate { task ->
+      val key = task.id.ifBlank { task.taskCode }
+      val taskAssignments = TaskAcceptanceCalculator.assignmentsForTask(task, assignments)
+      key to TaskAcceptanceCalculator.summarize(task, taskAssignments)
+    }
+  }
+
+  val filteredTasks = remember(
+    tasks,
+    summariesByTaskKey,
+    searchQuery,
+    selectedTab,
+    selectedPriority,
+    selectedDepartment,
+  ) {
     val matching = tasks.filter { task ->
-      val matchesTab = when (selectedTab) {
-        TaskFilterTab.ALL -> true
-        TaskFilterTab.ASSIGNED -> task.statusEnum == TaskStatus.ASSIGNED
-        TaskFilterTab.ACCEPTED -> task.statusEnum == TaskStatus.ACCEPTED
-        TaskFilterTab.IN_PROGRESS -> task.statusEnum == TaskStatus.IN_PROGRESS
-        TaskFilterTab.BLOCKED -> task.statusEnum == TaskStatus.BLOCKED
-        TaskFilterTab.DECLINED -> task.statusEnum == TaskStatus.DECLINED
-        TaskFilterTab.COMPLETION_SUBMITTED -> task.statusEnum == TaskStatus.COMPLETION_SUBMITTED
-        TaskFilterTab.APPROVED -> task.statusEnum == TaskStatus.APPROVED || task.statusEnum == TaskStatus.COMPLETED
-        TaskFilterTab.OVERDUE -> task.isOverdue()
-      }
+      val key = task.id.ifBlank { task.taskCode }
+      val summary = summariesByTaskKey[key] ?: TaskAcceptanceCalculator.summarize(task, emptyList())
+      val matchesTab = TaskAcceptanceCalculator.matchesFilterKey(selectedTab.key, task, summary)
       val matchesPriority = selectedPriority == null || task.priorityEnum == selectedPriority
       val matchesDept = selectedDepartment == null || task.department.equals(selectedDepartment, ignoreCase = true)
       val q = searchQuery.trim().lowercase()
@@ -227,10 +236,14 @@ fun TasksScreen(
             }
           }
         } else {
-          items(filteredTasks, key = { it.id }) { task ->
+          items(filteredTasks, key = { it.id.ifBlank { it.taskCode } }) { task ->
+            val summary = summariesByTaskKey[task.id.ifBlank { task.taskCode }]
+              ?: TaskAcceptanceCalculator.summarize(task, emptyList())
             Box(modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
               TaskSummaryCard(
                 task = task,
+                effectiveStatus = summary.effectiveStatus,
+                acceptanceSummary = summary.acceptanceSummaryLabel,
                 onClick = { onOpenTaskDetail(task.id) },
               )
             }

@@ -383,10 +383,17 @@ fun MetricKpiCard(
 fun TaskSummaryCard(
   task: TaskItem,
   onClick: () -> Unit,
+  effectiveStatus: TaskStatus = task.statusEnum,
+  acceptanceSummary: String? = null,
   modifier: Modifier = Modifier,
 ) {
-  val overdue = task.isOverdue()
-  val dueToday = task.isDueToday()
+  val overdue = task.isOverdue() &&
+    !effectiveStatus.isTerminal &&
+    effectiveStatus != TaskStatus.COMPLETION_SUBMITTED
+  val dueToday = !overdue &&
+    !effectiveStatus.isTerminal &&
+    effectiveStatus != TaskStatus.COMPLETION_SUBMITTED &&
+    DateFormatUtils.isToday(task.deadlineAt)
   val ownerDisplay = task.assignedEmployeeNames.firstOrNull()?.takeIf { it.isNotBlank() }
     ?.let { first ->
       if (task.assignedEmployeeNames.size > 1) "$first +${task.assignedEmployeeNames.size - 1}"
@@ -431,7 +438,7 @@ fun TaskSummaryCard(
         )
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
           PriorityBadge(priority = task.priorityEnum)
-          StatusChip(status = task.statusEnum, isOverdue = overdue, isDueToday = dueToday)
+          StatusChip(status = effectiveStatus, isOverdue = overdue, isDueToday = dueToday)
         }
       }
 
@@ -444,6 +451,36 @@ fun TaskSummaryCard(
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
       )
+
+      if (!acceptanceSummary.isNullOrBlank()) {
+        Spacer(modifier = Modifier.height(6.dp))
+        Surface(
+          color = StatusAcceptedContainer,
+          shape = RoundedCornerShape(6.dp),
+          modifier = Modifier
+            .border(0.8.dp, StatusAccepted.copy(alpha = 0.28f), RoundedCornerShape(6.dp))
+            .testTag("task_acceptance_summary_${task.taskCode}"),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Default.ThumbUp,
+              contentDescription = acceptanceSummary,
+              tint = StatusAccepted,
+              modifier = Modifier.size(12.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+              text = acceptanceSummary,
+              style = MaterialTheme.typography.labelSmall,
+              color = StatusAccepted,
+              fontWeight = FontWeight.SemiBold,
+            )
+          }
+        }
+      }
 
       Spacer(modifier = Modifier.height(6.dp))
 
@@ -560,6 +597,8 @@ fun SimpleHomeTaskCard(
   isOverdue: Boolean,
   isDueToday: Boolean,
   onClick: () -> Unit,
+  acceptanceSummary: String? = null,
+  acceptanceTag: String? = null,
   modifier: Modifier = Modifier,
 ) {
   val cardBg = if (isOverdue) StatusOverdueContainer else MaterialTheme.colorScheme.surface
@@ -595,6 +634,34 @@ fun SimpleHomeTaskCard(
           modifier = Modifier.weight(1f).padding(end = 10.dp),
         )
         StatusChip(status = status, isOverdue = isOverdue, isDueToday = isDueToday)
+      }
+      if (!acceptanceSummary.isNullOrBlank()) {
+        Surface(
+          color = StatusAcceptedContainer,
+          shape = RoundedCornerShape(6.dp),
+          modifier = Modifier
+            .border(0.8.dp, StatusAccepted.copy(alpha = 0.28f), RoundedCornerShape(6.dp))
+            .then(if (!acceptanceTag.isNullOrBlank()) Modifier.testTag(acceptanceTag) else Modifier),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Default.ThumbUp,
+              contentDescription = acceptanceSummary,
+              tint = StatusAccepted,
+              modifier = Modifier.size(12.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+              text = acceptanceSummary,
+              style = MaterialTheme.typography.labelSmall,
+              color = StatusAccepted,
+              fontWeight = FontWeight.SemiBold,
+            )
+          }
+        }
       }
       Row(
         horizontalArrangement = Arrangement.SpaceBetween,

@@ -700,6 +700,171 @@ object TaskSorting {
   )
 }
 
+data class TaskAcceptanceSummary(
+  val totalAssignees: Int,
+  val acceptedCount: Int,
+  val awaitingAcceptanceCount: Int,
+  val declinedCount: Int,
+  val inProgressCount: Int,
+  val blockedCount: Int,
+  val submittedCount: Int,
+  val completedCount: Int,
+  val effectiveStatus: TaskStatus,
+  val acceptanceSummaryLabel: String?,
+  val hasAssignmentRecords: Boolean,
+  val hasAnyExplicitAccepted: Boolean,
+  val isAwaitingAcceptance: Boolean,
+)
+
+object TaskAcceptanceCalculator {
+  private val acceptedOrProgressedStatuses = setOf(
+    TaskStatus.ACCEPTED,
+    TaskStatus.IN_PROGRESS,
+    TaskStatus.COMPLETION_SUBMITTED,
+    TaskStatus.COMPLETED,
+    TaskStatus.APPROVED,
+  )
+
+  fun assignmentsForTask(
+    task: TaskItem,
+    allAssignments: List<TaskAssignment>,
+  ): List<TaskAssignment> {
+    if (allAssignments.isEmpty()) return emptyList()
+    return allAssignments.filter { assignment ->
+      (task.id.isNotBlank() && assignment.taskId == task.id) ||
+        (task.taskCode.isNotBlank() && assignment.taskCode == task.taskCode)
+    }
+  }
+
+  fun summarize(
+    task: TaskItem,
+    taskAssignments: List<TaskAssignment>,
+  ): TaskAcceptanceSummary {
+    val distinctAssignments = taskAssignments
+      .distinctBy { it.id.ifBlank { "${it.taskCode}_${it.employeeId}" } }
+
+    if (distinctAssignments.isEmpty()) {
+      val fallbackTotal = task.assignedEmployeeIds.size
+      val status = task.statusEnum
+      val accepted = if (status in acceptedOrProgressedStatuses) fallbackTotal else 0
+      val awaiting = if (status == TaskStatus.ASSIGNED) fallbackTotal else 0
+      val label = if (fallbackTotal > 1 && accepted > 0 && !status.isTerminal) {
+        "$accepted/$fallbackTotal Accepted"
+      } else {
+        null
+      }
+      return TaskAcceptanceSummary(
+        totalAssignees = fallbackTotal,
+        acceptedCount = accepted,
+        awaitingAcceptanceCount = awaiting,
+        declinedCount = if (status == TaskStatus.DECLINED) fallbackTotal else 0,
+        inProgressCount = if (status == TaskStatus.IN_PROGRESS) fallbackTotal else 0,
+        blockedCount = if (status == TaskStatus.BLOCKED) fallbackTotal else 0,
+        submittedCount = if (status == TaskStatus.COMPLETION_SUBMITTED) fallbackTotal else 0,
+        completedCount = if (status == TaskStatus.COMPLETED || status == TaskStatus.APPROVED) fallbackTotal else 0,
+        effectiveStatus = status,
+        acceptanceSummaryLabel = label,
+        hasAssignmentRecords = false,
+        hasAnyExplicitAccepted = status == TaskStatus.ACCEPTED,
+        isAwaitingAcceptance = status == TaskStatus.ASSIGNED,
+      )
+    }
+
+    val totalAssignees = maxOf(task.assignedEmployeeIds.size, distinctAssignments.size)
+    val acceptedCount = distinctAssignments.count { it.statusEnum in acceptedOrProgressedStatuses }
+    val explicitAcceptedCount = distinctAssignments.count { it.statusEnum == TaskStatus.ACCEPTED }
+    val missingRows = (totalAssignees - distinctAssignments.size).coerceAtLeast(0)
+    val awaitingAcceptanceCount = distinctAssignments.count { it.statusEnum == TaskStatus.ASSIGNED } + missingRows
+    val declinedCount = distinctAssignments.count { it.statusEnum == TaskStatus.DECLINED }
+    val inProgressCount = distinctAssignments.count { it.statusEnum == TaskStatus.IN_PROGRESS }
+    val blockedCount = distinctAssignments.count { it.statusEnum == TaskStatus.BLOCKED }
+    val submittedCount = distinctAssignments.count { it.statusEnum == TaskStatus.COMPLETION_SUBMITTED }
+    val completedCount = distinctAssignments.count {
+      it.statusEnum == TaskStatus.COMPLETED || it.statusEnum == TaskStatus.APPROVED
+    }
+    val approvedCount = distinctAssignments.count { it.statusEnum == TaskStatus.APPROVED }
+
+    val effectiveStatus = if (totalAssignees <= 1 && distinctAssignments.size == 1) {
+      distinctAssignments.first().statusEnum
+    } else {
+      when {
+        task.statusEnum == TaskStatus.CANCELLED ||
+          distinctAssignments.all { it.statusEnum == TaskStatus.CANCELLED } -> TaskStatus.CANCELLED
+        distinctAssignments.size >= totalAssignees && approvedCount == distinctAssignments.size -> TaskStatus.APPROVED
+        distinctAssignments.size >= totalAssignees && completedCount == distinctAssignments.size -> TaskStatus.COMPLETED
+        distinctAssignments.size >= totalAssignees &&
+          submittedCount > 0 &&
+          distinctAssignments.all { it.statusEnum == TaskStatus.COMPLETION_SUBMITTED || it.statusEnum.isTerminal } ->
+          TaskStatus.COMPLETION_SUBMITTED
+        blockedCount > 0 && inProgressCount == 0 && submittedCount == 0 -> TaskStatus.BLOCKED
+        inProgressCount > 0 -> TaskStatus.IN_PROGRESS
+        totalAssignees > 0 && acceptedCount >= totalAssignees -> TaskStatus.ACCEPTED
+        totalAssignees > 0 && declinedCount >= totalAssignees -> TaskStatus.DECLINED
+        else -> task.statusEnum
+      }
+    }
+
+    val acceptanceSummaryLabel =
+      if (totalAssignees > 1 && acceptedCount > 0 && !effectiveStatus.isTerminal) {
+        "$acceptedCount/$totalAssignees Accepted"
+      } else {
+        null
+      }
+
+    return TaskAcceptanceSummary(
+      totalAssignees = totalAssignees,
+      acceptedCount = acceptedCount,
+      awaitingAcceptanceCount = awaitingAcceptanceCount,
+      declinedCount = declinedCount,
+      inProgressCount = inProgressCount,
+      blockedCount = blockedCount,
+      submittedCount = submittedCount,
+      completedCount = completedCount,
+      effectiveStatus = effectiveStatus,
+      acceptanceSummaryLabel = acceptanceSummaryLabel,
+      hasAssignmentRecords = true,
+      hasAnyExplicitAccepted = explicitAcceptedCount > 0 || effectiveStatus == TaskStatus.ACCEPTED,
+      isAwaitingAcceptance = awaitingAcceptanceCount > 0 && !effectiveStatus.isTerminal,
+    )
+  }
+
+  fun matchesFilterKey(
+    filterKey: String,
+    task: TaskItem,
+    summary: TaskAcceptanceSummary,
+  ): Boolean = when (filterKey) {
+    "ALL" -> true
+    "ASSIGNED" ->
+      if (summary.hasAssignmentRecords) {
+        summary.isAwaitingAcceptance
+      } else {
+        task.statusEnum == TaskStatus.ASSIGNED
+      }
+    "ACCEPTED" ->
+      if (summary.hasAssignmentRecords) {
+        summary.effectiveStatus == TaskStatus.ACCEPTED ||
+          (summary.hasAnyExplicitAccepted && !summary.effectiveStatus.isTerminal)
+      } else {
+        task.statusEnum == TaskStatus.ACCEPTED
+      }
+    "IN_PROGRESS" ->
+      summary.effectiveStatus == TaskStatus.IN_PROGRESS || summary.inProgressCount > 0
+    "BLOCKED" ->
+      summary.effectiveStatus == TaskStatus.BLOCKED || summary.blockedCount > 0
+    "DECLINED" ->
+      summary.effectiveStatus == TaskStatus.DECLINED || summary.declinedCount > 0
+    "COMPLETION_SUBMITTED" ->
+      summary.effectiveStatus == TaskStatus.COMPLETION_SUBMITTED || summary.submittedCount > 0
+    "APPROVED" ->
+      summary.effectiveStatus == TaskStatus.APPROVED || summary.effectiveStatus == TaskStatus.COMPLETED
+    "OVERDUE" ->
+      task.isOverdue() &&
+        !summary.effectiveStatus.isTerminal &&
+        summary.effectiveStatus != TaskStatus.COMPLETION_SUBMITTED
+    else -> true
+  }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class TaskEvent(
