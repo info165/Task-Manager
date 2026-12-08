@@ -5,6 +5,7 @@ import {
   timingSafeTokenEqual,
   verifyMetaWebhookSignature,
 } from "../whatsapp/provider";
+import { forwardWebhook } from "../whatsapp/forwarder";
 import { FunscholarWhatsAppService } from "../whatsapp/service";
 
 export function createWebhookRouter(
@@ -70,6 +71,9 @@ export function createWebhookRouter(
         res.status(401).json({ error: "Invalid X-Hub-Signature-256 signature." });
         return;
       }
+
+      // Share the verified event with any other system using this number (does not wait for it)
+      void forwardWebhook(config.webhookForwardUrls, rawBody, sigHeader);
 
       let payload: MetaWebhookPayload;
       try {
