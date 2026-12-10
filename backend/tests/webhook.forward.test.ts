@@ -13,9 +13,11 @@ test("config defaults: no forwarding, unknown-sender auto-reply stays on", () =>
   const c = loadConfig({} as NodeJS.ProcessEnv);
   assert.deepEqual(c.webhookForwardUrls, []);
   assert.equal(c.unlinkedSenderAutoReply, true);
-  const d = loadConfig({ WEBHOOK_FORWARD_URLS: "https://r.example/hook", UNLINKED_SENDER_AUTOREPLY: "false" } as NodeJS.ProcessEnv);
+  assert.equal(c.clarificationAutoReply, true);
+  const d = loadConfig({ WEBHOOK_FORWARD_URLS: "https://r.example/hook", UNLINKED_SENDER_AUTOREPLY: "false", CLARIFICATION_AUTOREPLY: "false" } as NodeJS.ProcessEnv);
   assert.deepEqual(d.webhookForwardUrls, ["https://r.example/hook"]);
   assert.equal(d.unlinkedSenderAutoReply, false);
+  assert.equal(d.clarificationAutoReply, false);
 });
 
 test("forwardWebhook re-posts the exact bytes with Meta's signature", async () => {

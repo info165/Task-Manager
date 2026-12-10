@@ -1442,6 +1442,10 @@ export class FunscholarWhatsAppService {
     }
 
     if (!cmd.verb || !cmd.taskCode) {
+      // Shared number: another system answers free-text replies, so stay quiet instead of asking for a command.
+      if (!this.config.clarificationAutoReply) {
+        return { outcome: "CLARIFICATION_SKIPPED" };
+      }
       const activeAssigns = await this.listActiveAssignmentsForEmployee(empUid, requestedOrgId);
       const examples =
         activeAssigns.length > 0
