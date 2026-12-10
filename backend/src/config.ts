@@ -27,6 +27,7 @@ export interface AppConfig {
   webhookAutoUpdateTasks: boolean;
   webhookForwardUrls: string[];
   unlinkedSenderAutoReply: boolean;
+  clarificationAutoReply: boolean;
 }
 
 export interface CredentialStatus {
@@ -91,6 +92,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   // Set to "false" when the number is shared, so people who belong to the other system are not told they are unknown
   const unlinkedSenderAutoReply =
     (env.UNLINKED_SENDER_AUTOREPLY || "true").trim().toLowerCase() !== "false";
+  // Set to "false" when the number is shared, so free-text replies meant for the other system don't get a "specify a command" message
+  const clarificationAutoReply =
+    (env.CLARIFICATION_AUTOREPLY || "true").trim().toLowerCase() !== "false";
 
   const hasLiveCreds = Boolean(
     metaAccessToken &&
@@ -138,6 +142,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     webhookAutoUpdateTasks,
     webhookForwardUrls,
     unlinkedSenderAutoReply,
+    clarificationAutoReply,
   };
 }
 
